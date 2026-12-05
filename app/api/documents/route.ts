@@ -12,6 +12,7 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 export interface DocumentSummary {
   id: string;
   title: string;
+  source_type: string;
   created_at: string;
   chunk_count: number;
 }
@@ -23,7 +24,8 @@ function toSummary(row: unknown): DocumentSummary | null {
   // PostgREST embeds the aggregate as chunks: [{ count: n }]
   const agg = Array.isArray(r.chunks) ? (r.chunks[0] as Record<string, unknown> | undefined) : undefined;
   const count = typeof agg?.count === "number" ? agg.count : 0;
-  return { id: r.id, title: r.title, created_at: r.created_at, chunk_count: count };
+  const sourceType = typeof r.source_type === "string" ? r.source_type : "text";
+  return { id: r.id, title: r.title, source_type: sourceType, created_at: r.created_at, chunk_count: count };
 }
 
 function errorResponse(label: string, error: unknown) {
@@ -39,7 +41,7 @@ export async function GET() {
   try {
     const { data, error } = await supabaseServer()
       .from("documents")
-      .select("id, title, created_at, chunks(count)")
+      .select("id, title, source_type, created_at, chunks(count)")
       .order("created_at", { ascending: false });
     if (error) throw new Error(`Failed to list documents: ${error.message}`);
 

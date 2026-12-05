@@ -2,43 +2,52 @@ import { NextResponse } from "next/server";
 import { chunkText } from "@/lib/chunker";
 import { embed } from "@/lib/embedder";
 import { supabaseServer } from "@/lib/supabase";
+import { extractPdfText, extractUrlText, IngestError, MAX_PDF_BYTES, MAX_TEXT_CHARS } from "@/lib/extract";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
 
-interface IngestBody {
+type SourceType = "text" | "pdf" | "url";
+
+interface Source {
   title: string;
   text: string;
+  sourceType: SourceType;
 }
 
-function isIngestBody(value: unknown): value is IngestBody {
-  if (typeof value !== "object" || value === null) return false;
-  const v = value as Record<string, unknown>;
-  return typeof v.title === "string" && typeof v.text === "string";
-}
-
-function errorMessage(err: unknown): string {
-  return err instanceof Error ? err.message : "Unknown error";
-}
-
+/*
+ * POST /api/ingest accepts two request shapes:
+ *   application/json     { type: "text" | "url", title: string, content: string }
+ *                        (content is the text itself, or the URL to scrape; title is optional for URLs)
+ *   multipart/form-data  file: <PDF>, title?: string  (defaults to the file name)
+ * Every source ends in the same pipeline: chunk → embed → insert.
+ */
 export async function POST(req: Request) {
   try {
-    let body: unknown;
-    try {
-      body = await req.json();
-    } catch {
-      return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
+    const contentType = req.headers.get("content-type") ?? "";
+    const source = contentType.includes("multipart/form-data") ? await fromFormData(req) : await fromJson(req);
+
+    if (!source.text) {
+      throw new IngestError(
+        422,
+        source.sourceType === "pdf"
+          ? "No text could be extracted from this PDF. It may be a scanned image without a text layer."
+          : "No readable text was found at that URL."
+      );
     }
-    if (!isIngestBody(body) || !body.title.trim() || !body.text.trim()) {
-      return NextResponse.json({ error: "title and text are required" }, { status: 400 });
+    if (source.text.length > MAX_TEXT_CHARS) {
+      throw new IngestError(
+        413,
+        `The extracted text is ${source.text.length.toLocaleString("en-US")} characters; the limit is ${MAX_TEXT_CHARS.toLocaleString("en-US")}. Split it into smaller documents.`
+      );
     }
 
-    const title = body.title.trim();
-    const chunks = chunkText(body.text);
+    // ── Unchanged pipeline: chunk → embed → insert ──
+    const chunks = chunkText(source.text);
 
     const { data: doc, error: docError } = await supabaseServer()
       .from("documents")
-      .insert({ title, source_type: "text" })
+      .insert({ title: source.title, source_type: source.sourceType })
       .select("id")
       .single();
     if (docError || !doc) {
@@ -62,9 +71,73 @@ export async function POST(req: Request) {
       throw err;
     }
 
-    return NextResponse.json({ document_id: documentId, chunks: chunks.length });
+    return NextResponse.json({
+      document_id: documentId,
+      chunks: chunks.length,
+      title: source.title,
+      source_type: source.sourceType,
+      chars: source.text.length,
+    });
   } catch (error) {
     console.error("DETAIL ERROR INGEST:", error);
-    return NextResponse.json({ error: errorMessage(error) }, { status: 500 });
+    const status = error instanceof IngestError ? error.status : 500;
+    return NextResponse.json(
+      { error: error instanceof Error ? error.message : "Unknown error" },
+      { status }
+    );
   }
+}
+
+/* ── Request parsing ───────────────────────────────────────────────── */
+
+async function fromJson(req: Request): Promise<Source> {
+  let body: unknown;
+  try {
+    body = await req.json();
+  } catch {
+    throw new IngestError(400, "Invalid JSON body.");
+  }
+  if (typeof body !== "object" || body === null) throw new IngestError(400, "Invalid JSON body.");
+  const b = body as Record<string, unknown>;
+
+  const type = b.type ?? "text";
+  const title = typeof b.title === "string" ? b.title.trim() : "";
+  const content = typeof b.content === "string" ? b.content.trim() : "";
+
+  if (type === "text") {
+    if (!title || !content) throw new IngestError(400, "title and content are required.");
+    return { title, text: content, sourceType: "text" };
+  }
+  if (type === "url") {
+    if (!content) throw new IngestError(400, "A URL is required.");
+    const page = await extractUrlText(content);
+    return {
+      title: title || page.pageTitle || new URL(page.finalUrl).hostname,
+      text: page.text,
+      sourceType: "url",
+    };
+  }
+  throw new IngestError(400, `Unknown type "${String(type)}". Use "text" or "url", or send a PDF as multipart/form-data.`);
+}
+
+async function fromFormData(req: Request): Promise<Source> {
+  let form: FormData;
+  try {
+    form = await req.formData();
+  } catch {
+    throw new IngestError(400, "Invalid multipart form data.");
+  }
+
+  const file = form.get("file");
+  if (!(file instanceof File) || file.size === 0) throw new IngestError(400, "Attach a PDF file in the \"file\" field.");
+  if (file.size > MAX_PDF_BYTES) {
+    throw new IngestError(413, `PDF is too large (${(file.size / 1048576).toFixed(1)} MB). The limit is ${MAX_PDF_BYTES / 1048576} MB.`);
+  }
+  const isPdf = file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf");
+  if (!isPdf) throw new IngestError(415, "Only PDF files are supported.");
+
+  const text = await extractPdfText(new Uint8Array(await file.arrayBuffer()));
+  const formTitle = form.get("title");
+  const title = (typeof formTitle === "string" && formTitle.trim()) || file.name.replace(/\.pdf$/i, "") || "Untitled PDF";
+  return { title, text, sourceType: "pdf" };
 }
