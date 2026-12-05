@@ -1,82 +1,167 @@
 # RAG Knowledge Copilot
 
-A retrieval-grounded Q&A app: paste documents, ask questions, get streamed answers with inline citations (`[1]`, `[2]`), and measure answer quality with an automated LLM-as-judge evaluation. Built with Next.js 14, Supabase pgvector, Google Gemini embeddings (`gemini-embedding-001`, 768d), and Groq (`openai/gpt-oss-120b`). Everything runs on free tiers, using the `openai` SDK against each provider's OpenAI-compatible endpoint. It covers the whole RAG loop: ingestion, retrieval, grounded generation, evaluation, and query logging.
+A retrieval-augmented generation (RAG) app that answers questions **only** from the documents you give it. Every claim cites its source chunk inline (`[1]`, `[2]`), and when the documents don't contain the answer, the app refuses instead of making one up. It covers the full loop an AI engineer owns in production: ingestion, vector retrieval, grounded generation, streaming, LLM-as-judge evaluation, and query logging. All of it runs on free tiers (Groq, Google Gemini, Supabase).
 
-## Why this project
+## Key Features
 
-- **Grounded RAG**: the model answers only from retrieved context. When the answer is not there, it replies exactly *"I don't have enough information in the provided documents."*
-- **Citations**: every claim is tied to a numbered source chunk (`[1]`, `[2]`, ...).
-- **Evaluation-driven**: a built-in eval harness scores faithfulness and relevance per question, so retrieval and prompt changes are measured, not guessed.
-- **Observability**: every chat query is logged with its answer, retrieved chunk ids, similarity scores, and latency.
+- **Streaming chat**: answers arrive token by token from Groq via a `ReadableStream`, so the first words show up quickly.
+- **Inline citations**: retrieved chunks are numbered `[1]…[k]` in the prompt, and the model cites them inline, so every statement can be traced back to its source text.
+- **Anti-hallucination refusal**: a strict grounding prompt (temperature 0.2) answers only from the retrieved context. If the answer isn't there, the app returns exactly *"I don't have enough information in the provided documents."* When no chunk clears the similarity threshold, it returns that refusal without calling the LLM at all.
+- **Eval dashboard**: one click runs the eval dataset through the full pipeline and scores each answer with an LLM judge for **faithfulness** and **relevance**. It shows averages plus a per-question table with retrieval counts.
+- **Query logging**: every chat request is stored with its answer, the retrieved chunk IDs and similarity scores, and end-to-end latency, ready for debugging and future feedback loops.
 
 ## Architecture
 
 ```
- ┌──────────┐   ┌─────────┐   ┌────────────────────────┐   ┌──────────────────────┐
- │  Upload  │──▶│  Chunk  │──▶│  Embed                 │──▶│  Supabase pgvector   │
- │ (paste)  │   │ 1200/200│   │ gemini-embedding-001   │   │  chunks.embedding    │
- └──────────┘   └─────────┘   └────────────────────────┘   └──────────┬───────────┘
-                                                                      │
- ┌──────────┐   ┌────────────────────────┐   ┌──────────────────────┐ │
- │ Question │──▶│  Embed question        │──▶│ Retrieve: match_chunks│◀┘
- └──────────┘   └────────────────────────┘   │ cosine, top-5, ≥0.3   │
-                                             └──────────┬───────────┘
-                                                        ▼
-                ┌──────────────────────┐   ┌────────────────────────┐
-                │ Stream to browser    │◀──│ LLM: Groq gpt-oss-120b │
-                │ + log to `queries`   │   │ grounded, cites [n]    │
-                └──────────────────────┘   └────────────────────────┘
+  INGESTION  (POST /api/ingest)
+
+  ┌────────────────────────────┐
+  │ 1. Upload                  │   Paste text + title in the Ingest tab
+  └─────────────┬──────────────┘
+                ▼
+  ┌────────────────────────────┐
+  │ 2. Chunk                   │   Paragraph-aware, 1200 chars, 200 overlap
+  └─────────────┬──────────────┘
+                ▼
+  ┌────────────────────────────┐
+  │ 3. Gemini Embedding        │   gemini-embedding-001 → 768-d vectors
+  └─────────────┬──────────────┘
+                ▼
+  ┌────────────────────────────┐
+  │ 4. Supabase pgvector       │   chunks table, ivfflat cosine index
+  └─────────────┬──────────────┘
+                │
+                ▼  (stored vectors are searched at query time)
+
+  QUERY  (POST /api/chat)
+
+  ┌────────────────────────────┐
+  │ 5. Retrieve                │   Embed question, match_chunks(): top-5, sim ≥ 0.3
+  └─────────────┬──────────────┘
+                ▼
+  ┌────────────────────────────┐
+  │ 6. Groq LLM                │   openai/gpt-oss-120b, grounded prompt, cites [n]
+  └─────────────┬──────────────┘
+                ▼
+  ┌────────────────────────────┐
+  │ 7. Stream Response         │   Token stream to UI, logged to `queries` table
+  └────────────────────────────┘
 ```
 
-| Layer | File |
+The **Eval** tab (`POST /api/eval`) reuses steps 5–6 for each question in `scripts/eval-dataset.json`, then sends the question, contexts and answer to a judge LLM that returns JSON scores.
+
+## Tech Stack
+
+| Layer | Technology |
 |---|---|
-| Chunking | `lib/chunker.ts` |
-| Embeddings | `lib/embedder.ts` |
-| Retrieval | `lib/retriever.ts` + `match_chunks` in `supabase/schema.sql` |
-| Generation | `lib/llm.ts` |
-| API | `app/api/{ingest,chat,eval}/route.ts` |
+| Framework | Next.js 14 (App Router), TypeScript (strict) |
+| UI | React 18, Tailwind CSS |
+| Vector database | Supabase Postgres + `pgvector` (ivfflat index, cosine distance) |
+| Embeddings | Google Gemini `gemini-embedding-001`, 768 dimensions |
+| LLM & judge | Groq `openai/gpt-oss-120b` (JSON mode for the judge) |
+| SDK | `openai` npm package, pointed at the Groq and Gemini OpenAI-compatible endpoints (no vendor-specific SDKs) |
+| Deployment target | Vercel |
 
-## Setup
+## Getting Started
 
-1. **Supabase**: create a project, open the SQL editor, and run `supabase/schema.sql`.
-2. **Environment**: copy `.env.example` to `.env.local` and fill in:
-   ```
-   GROQ_API_KEY=gsk_...                           # console.groq.com → API Keys
-   GEMINI_API_KEY=...                             # aistudio.google.com → Get API key
-   NEXT_PUBLIC_SUPABASE_URL=https://<project>.supabase.co
-   SUPABASE_SERVICE_ROLE_KEY=sb_secret_...        # Project Settings → API Keys → Secret key (or legacy service_role). NOT the publishable key. Server-only.
-   ```
-3. **Run**:
-   ```bash
-   npm install
-   npm run dev
-   ```
-   Open http://localhost:3000.
+### Prerequisites
 
-## How to use
+- Node.js 18.17 or later
+- Free accounts on [Supabase](https://supabase.com), [Groq](https://console.groq.com) and [Google AI Studio](https://aistudio.google.com)
 
-1. **Ingest**: enter a title, paste text (e.g. a CV or doc), and click **Ingest**. You'll see `Ingested N chunks`.
-2. **Chat**: ask a question and click **Ask**. The answer streams in with inline citations like `[1]`. Ask something not in your documents to see the refusal.
-3. **Eval**: edit `scripts/eval-dataset.json` with questions about your documents, then click **Run evaluation**. You get average faithfulness and relevance, plus a per-question table with retrieval counts.
+### 1. Install
 
-## Evaluation
+```bash
+git clone <your-repo-url> rag-copilot
+cd rag-copilot
+npm install
+```
 
-Each question in `scripts/eval-dataset.json` is retrieved, answered, and then scored by a Groq `openai/gpt-oss-120b` judge (JSON mode) on:
+### 2. Set up the database
 
-- **Faithfulness** (0–1): is the answer supported by the retrieved contexts?
-- **Relevance** (0–1): does the answer address the question?
+In your Supabase project, open the **SQL Editor** and run the entire contents of [`supabase/schema.sql`](supabase/schema.sql). It enables `pgvector` and creates the `documents`, `chunks` and `queries` tables plus the `match_chunks` similarity-search function.
 
-Results (fill in after running):
+### 3. Configure environment variables
 
-| Question | Faithfulness | Relevance | Retrieval count |
-|---|---|---|---|
-| _TBD_ | | | |
-| **Average** | | | |
+Copy the template and fill in your keys:
 
-## Limitations & next steps
+```bash
+cp .env.example .env.local
+```
 
-- **Feedback logging**: `queries.feedback` exists in the schema but there's no thumbs up/down UI yet.
-- **Multi-doc filtering**: retrieval searches all documents; add a `document_id` filter to `match_chunks` to scope questions.
-- **Reranker**: top-k is pure cosine similarity; a cross-encoder reranker (e.g. Cohere Rerank) would improve precision.
-- The judge model is the same as the generator, so scores can be biased in its favor. A stronger or different judge model would make them more reliable.
-- Single-turn only, no conversation history.
+```env
+GROQ_API_KEY=gsk_...
+GEMINI_API_KEY=AIza...
+NEXT_PUBLIC_SUPABASE_URL=https://<project-ref>.supabase.co
+SUPABASE_SERVICE_ROLE_KEY=sb_secret_...
+```
+
+| Variable | Where to get it |
+|---|---|
+| `GROQ_API_KEY` | [console.groq.com](https://console.groq.com) → API Keys |
+| `GEMINI_API_KEY` | [aistudio.google.com](https://aistudio.google.com) → Get API key |
+| `NEXT_PUBLIC_SUPABASE_URL` | Supabase → Project Settings → API → Project URL |
+| `SUPABASE_SERVICE_ROLE_KEY` | Supabase → Project Settings → API Keys → **Secret key** (or the legacy `service_role` key) |
+
+> **Use the secret key, not the publishable key.** The publishable key (`sb_publishable_...`) lacks write access, so ingest fails with `permission denied for table documents`. The secret key is used only on the server and is never sent to the browser.
+
+### 4. Run
+
+```bash
+npm run dev
+```
+
+Open [http://localhost:3000](http://localhost:3000), then:
+
+1. **Ingest**: enter a title, paste a document (e.g. a CV), and click **Ingest**. You'll see `Ingested N chunks`.
+2. **Chat**: ask a question. The answer streams in with citations like `[1]`. Ask something that isn't in the document to see the refusal.
+3. **Eval**: put your own questions in `scripts/eval-dataset.json`, then click **Run evaluation**.
+
+## Evaluation Results
+
+**Method:** each question in [`scripts/eval-dataset.json`](scripts/eval-dataset.json) goes through retrieval and generation, then a judge LLM (`openai/gpt-oss-120b`, JSON mode) scores the answer against the question and the retrieved contexts:
+
+- **Faithfulness** (0–1): is every claim in the answer supported by the retrieved contexts?
+- **Relevance** (0–1): does the answer actually address the question?
+- **Retrieval count**: how many chunks cleared the similarity threshold (max 5).
+
+- **Corpus:** _TBD_
+- **Date:** _TBD_
+
+| # | Question | Faithfulness | Relevance | Retrieval count |
+|---|---|---|---|---|
+| 1 | | | | |
+| 2 | | | | |
+| 3 | | | | |
+| 4 | | | | |
+| 5 | | | | |
+| | **Average** | | | |
+
+**Observations:** _TBD_
+
+## Project Structure
+
+```
+app/
+  page.tsx                 Tab shell: Chat | Ingest | Eval
+  api/ingest/route.ts      Chunk → embed → store
+  api/chat/route.ts        Retrieve → stream grounded answer → log query
+  api/eval/route.ts        Run eval dataset + LLM-as-judge scoring
+components/                Chat, Upload, EvalDashboard (client components)
+lib/
+  chunker.ts               Paragraph-aware chunking with overlap
+  embedder.ts              Gemini embeddings (OpenAI-compatible endpoint)
+  retriever.ts             Question embedding + match_chunks RPC
+  llm.ts                   Groq client, grounding prompt, streaming generator
+  supabase.ts              Server-only Supabase client (service role)
+supabase/schema.sql        Tables, ivfflat index, match_chunks()
+scripts/eval-dataset.json  Evaluation questions
+```
+
+## Limitations & Next Steps
+
+- **User feedback**: the `queries.feedback` column exists, but there's no thumbs up/down UI yet. That would turn query logs into a labeled dataset.
+- **Multi-document filtering**: retrieval searches every document. A `document_id` filter in `match_chunks` would let users scope questions.
+- **Reranking**: top-k comes from cosine similarity alone. A cross-encoder reranker would improve precision on larger corpora.
+- **Judge bias**: the judge and the generator are the same model, which can inflate scores. A different or stronger judge, plus a few human-labeled answers, would make the metrics more trustworthy.
+- **Single-turn**: no conversation memory yet. Each question is answered independently.
