@@ -5,9 +5,10 @@ A retrieval-augmented generation (RAG) app that answers questions **only** from 
 ## Key Features
 
 - **Streaming chat**: answers arrive token by token from Groq via a `ReadableStream`, so the first words show up quickly.
-- **Inline citations**: retrieved chunks are numbered `[1]…[k]` in the prompt, and the model cites them inline, so every statement can be traced back to its source text.
+- **Inline citations + Sources panel**: retrieved chunks are numbered `[1]…[k]` in the prompt, and the model cites them inline. After the answer finishes streaming, the same chunks appear in a Sources panel with their similarity scores, so every statement can be traced back to its source text.
 - **Anti-hallucination refusal**: a strict grounding prompt (temperature 0.2) answers only from the retrieved context. If the answer isn't there, the app returns exactly *"I don't have enough information in the provided documents."* When no chunk clears the similarity threshold, it returns that refusal without calling the LLM at all.
 - **Eval dashboard**: one click runs the eval dataset through the full pipeline and scores each answer with an LLM judge for **faithfulness** and **relevance**. It shows averages plus a per-question table with retrieval counts.
+- **Document management**: the Ingest tab lists every ingested document with its chunk count and date. Deleting one (after a confirmation dialog) removes its chunks too, via `ON DELETE CASCADE`.
 - **Query logging**: every chat request is stored with its answer, the retrieved chunk IDs and similarity scores, and end-to-end latency, ready for debugging and future feedback loops.
 
 ## Architecture
@@ -55,7 +56,7 @@ The **Eval** tab (`POST /api/eval`) reuses steps 5–6 for each question in `scr
 | Layer | Technology |
 |---|---|
 | Framework | Next.js 14 (App Router), TypeScript (strict) |
-| UI | React 18, Tailwind CSS |
+| UI | React 18, Tailwind CSS, shadcn/ui (Radix), Framer Motion, dark theme by default |
 | Vector database | Supabase Postgres + `pgvector` (ivfflat index, cosine distance) |
 | Embeddings | Google Gemini `gemini-embedding-001`, 768 dimensions |
 | LLM & judge | Groq `openai/gpt-oss-120b` (JSON mode for the judge) |
@@ -147,6 +148,7 @@ app/
   api/ingest/route.ts      Chunk → embed → store
   api/chat/route.ts        Retrieve → stream grounded answer → log query
   api/eval/route.ts        Run eval dataset + LLM-as-judge scoring
+  api/documents/route.ts   List documents (GET) / delete one (DELETE ?id=)
 components/                Chat, Upload, EvalDashboard (client components)
 lib/
   chunker.ts               Paragraph-aware chunking with overlap

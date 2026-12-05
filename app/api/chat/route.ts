@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { retrieve, type RetrievedChunk } from "@/lib/retriever";
 import { answerStream } from "@/lib/llm";
 import { supabaseServer } from "@/lib/supabase";
+import { SOURCES_DELIMITER, type Source } from "@/lib/sources";
 
 export const runtime = "nodejs";
 export const maxDuration = 30;
@@ -45,6 +46,10 @@ export async function POST(req: Request) {
           controller.error(err);
           return;
         }
+
+        // Trailer: delimiter + the retrieved chunks, so the UI can render a Sources panel.
+        const sources: Source[] = contexts.map(({ id, content, similarity }) => ({ id, content, similarity }));
+        controller.enqueue(encoder.encode(SOURCES_DELIMITER + JSON.stringify(sources)));
 
         try {
           const { error } = await supabaseServer().from("queries").insert({

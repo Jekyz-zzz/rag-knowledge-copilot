@@ -1,18 +1,84 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
+import { AnimatePresence, motion } from "framer-motion";
+import {
+  ArrowUp,
+  BookOpen,
+  Brain,
+  CircleAlert,
+  Code,
+  Layers,
+  LoaderCircle,
+  Sparkles,
+  type LucideIcon,
+} from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { ScrollArea } from "@/components/ui/scroll-area";
+import { Textarea } from "@/components/ui/textarea";
+import { cn } from "@/lib/utils";
+import { parseChatStream, type Source } from "@/lib/sources";
+
+// Short chip label, full question sent on click.
+const SUGGESTED_PROMPTS: { icon: LucideIcon; label: string; prompt: string }[] = [
+  { icon: Code, label: "Primary language", prompt: "What is the candidate's primary programming language?" },
+  { icon: Brain, label: "LLM experience", prompt: "Summarize their experience with LLMs." },
+  { icon: Layers, label: "ML frameworks", prompt: "Which ML frameworks does the candidate use?" },
+];
+
+// Each turn is still a single, independent request to /api/chat: the history is UI-only.
+interface Turn {
+  id: number;
+  question: string;
+  raw: string;
+  status: "streaming" | "done" | "error";
+  error?: string;
+}
+
+const ease = [0.22, 1, 0.36, 1] as const;
 
 export default function Chat() {
-  const [question, setQuestion] = useState("");
-  const [answer, setAnswer] = useState("");
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [turns, setTurns] = useState<Turn[]>([]);
+  const [activeId, setActiveId] = useState<number | null>(null);
+  const [highlight, setHighlight] = useState<number | null>(null);
+  const [input, setInput] = useState("");
+  const nextId = useRef(1);
+  const endRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const prevTurnCount = useRef(0);
 
-  async function ask() {
-    if (!question.trim() || loading) return;
-    setLoading(true);
-    setAnswer("");
-    setError(null);
+  const busy = turns.some((t) => t.status === "streaming");
+  const activeTurn = turns.find((t) => t.id === activeId) ?? null;
+  const activeSources = activeTurn ? parseChatStream(activeTurn.raw).sources : null;
+
+  // Keep the newest message in view: smooth for a new turn, instant while tokens stream in.
+  useEffect(() => {
+    const isNewTurn = turns.length !== prevTurnCount.current;
+    prevTurnCount.current = turns.length;
+    endRef.current?.scrollIntoView({ block: "end", behavior: isNewTurn ? "smooth" : "auto" });
+  }, [turns]);
+
+  function resizeInput() {
+    const el = inputRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
+  }
+
+  async function ask(text: string) {
+    const question = text.trim();
+    if (!question || busy) return;
+
+    const id = nextId.current++;
+    const update = (patch: (t: Turn) => Partial<Turn>) =>
+      setTurns((ts) => ts.map((t) => (t.id === id ? { ...t, ...patch(t) } : t)));
+
+    setTurns((ts) => [...ts, { id, question, raw: "", status: "streaming" }]);
+    setActiveId(id);
+    setHighlight(null);
+    setInput("");
+    requestAnimationFrame(resizeInput);
 
     try {
       const res = await fetch("/api/chat", {
@@ -31,36 +97,390 @@ export default function Chat() {
         const { done, value } = await reader.read();
         if (done) break;
         const delta = decoder.decode(value, { stream: true });
-        setAnswer((prev) => prev + delta);
+        update((t) => ({ raw: t.raw + delta }));
       }
+      const tail = decoder.decode();
+      update((t) => ({ raw: t.raw + tail, status: "done" }));
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Something went wrong");
-    } finally {
-      setLoading(false);
+      update(() => ({ status: "error", error: err instanceof Error ? err.message : "Something went wrong" }));
     }
   }
 
-  return (
-    <div className="space-y-4">
-      <textarea
-        value={question}
-        onChange={(e) => setQuestion(e.target.value)}
-        placeholder="Ask a question about your documents..."
-        rows={3}
-        className="w-full rounded border border-gray-300 p-3 text-sm focus:border-gray-500 focus:outline-none"
-      />
-      <button
-        onClick={ask}
-        disabled={loading || !question.trim()}
-        className="rounded bg-gray-900 px-4 py-2 text-sm font-medium text-white disabled:opacity-50"
-      >
-        {loading ? "Thinking..." : "Ask"}
-      </button>
+  function onSubmit(e: FormEvent) {
+    e.preventDefault();
+    void ask(input);
+  }
 
-      {error && <p className="text-sm text-red-600">{error}</p>}
-      {answer && (
-        <div className="whitespace-pre-wrap rounded bg-gray-100 p-4 text-sm leading-relaxed">{answer}</div>
-      )}
+  function onKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
+    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+      e.preventDefault();
+      void ask(input);
+    }
+  }
+
+  function focusSource(turnId: number, n: number) {
+    setActiveId(turnId);
+    setHighlight(n);
+    // Wait for the sidebar to render the selected turn's sources before scrolling.
+    setTimeout(() => {
+      document.getElementById(`source-${n}`)?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    }, 60);
+  }
+
+  return (
+    <div className="flex flex-col lg:h-[calc(100dvh-3.5rem)] lg:flex-row">
+      {/* ── Conversation: full height, no card, blends into the page ── */}
+      <section className="relative flex h-[calc(100dvh-3.5rem)] min-w-0 shrink-0 flex-col lg:h-full lg:flex-1 lg:shrink">
+        <div
+          aria-hidden
+          className="pointer-events-none absolute inset-x-0 top-0 h-80 bg-[radial-gradient(ellipse_60%_100%_at_50%_0%,rgba(99,102,241,0.10),transparent)]"
+        />
+
+        <AnimatePresence mode="wait" initial={false}>
+          {turns.length === 0 ? (
+            <motion.div
+              key="empty"
+              exit={{ opacity: 0, y: -12, transition: { duration: 0.2 } }}
+              className="relative flex min-h-0 flex-1 items-center justify-center px-4"
+            >
+              <EmptyState onPick={(p) => void ask(p)} />
+            </motion.div>
+          ) : (
+            <motion.div
+              key="thread"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              className="relative flex min-h-0 flex-1 flex-col"
+            >
+              <ScrollArea className="min-h-0 flex-1">
+                <div className="mx-auto max-w-3xl space-y-8 px-4 pb-12 pt-8 sm:px-6">
+                  {turns.map((turn) => (
+                    <TurnView
+                      key={turn.id}
+                      turn={turn}
+                      active={turn.id === activeId}
+                      onSelect={() => setActiveId(turn.id)}
+                      onCite={(n) => focusSource(turn.id, n)}
+                      onHoverCite={(n) => turn.id === activeId && setHighlight(n)}
+                    />
+                  ))}
+                  <div ref={endRef} />
+                </div>
+              </ScrollArea>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        {/* ── Bottom bar: pinned to the chat column, faded edge above it ── */}
+        <div className="relative z-10 shrink-0 px-4 pb-4 sm:px-6">
+          <div
+            aria-hidden
+            className="pointer-events-none absolute inset-x-0 -top-12 h-12 bg-gradient-to-t from-zinc-950 to-transparent"
+          />
+          <form onSubmit={onSubmit} className="mx-auto w-full max-w-3xl">
+            <div
+              className={cn(
+                "relative rounded-2xl border border-zinc-800 bg-zinc-900 shadow-xl shadow-black/40 transition-all duration-200",
+                "focus-within:border-zinc-600 focus-within:ring-4 focus-within:ring-indigo-500/15"
+              )}
+            >
+              <Textarea
+                ref={inputRef}
+                value={input}
+                rows={1}
+                onChange={(e) => {
+                  setInput(e.target.value);
+                  resizeInput();
+                }}
+                onKeyDown={onKeyDown}
+                placeholder="Ask anything about your documents…"
+                className="max-h-[200px] min-h-[60px] resize-none border-0 bg-transparent py-[18px] pl-5 pr-16 text-[15px] leading-6 text-zinc-100 shadow-none placeholder:text-zinc-500 focus-visible:ring-0 md:text-[15px]"
+              />
+              <Button
+                type="submit"
+                size="icon"
+                aria-label="Ask"
+                disabled={busy || !input.trim()}
+                className={cn(
+                  "absolute bottom-3 right-3 h-9 w-9 rounded-xl bg-indigo-500 text-white shadow-lg shadow-indigo-500/25 transition hover:bg-indigo-400",
+                  "disabled:bg-zinc-800 disabled:text-zinc-500 disabled:opacity-100 disabled:shadow-none"
+                )}
+              >
+                {busy ? <LoaderCircle className="animate-spin" /> : <ArrowUp />}
+              </Button>
+            </div>
+          </form>
+          <p className="hidden pt-2 text-center text-[11px] text-zinc-600 sm:block">
+            Answers come only from your ingested documents · Enter to send, Shift + Enter for a new line
+          </p>
+        </div>
+      </section>
+
+      {/* ── Sources sidebar: solid panel with a hairline divider ── */}
+      <aside className="flex shrink-0 flex-col border-t border-zinc-800 bg-zinc-900/40 lg:h-full lg:w-[360px] lg:border-l lg:border-t-0 xl:w-[400px]">
+        <div className="flex h-14 shrink-0 items-center justify-between border-b border-zinc-800 px-5">
+          <h2 className="flex items-center gap-2 text-sm font-medium text-zinc-200">
+            <BookOpen className="h-4 w-4 text-indigo-400" /> Sources
+          </h2>
+          {activeSources && activeSources.length > 0 && (
+            <span className="rounded-full border border-zinc-700 bg-zinc-800 px-2 py-0.5 text-[11px] tabular-nums text-zinc-300">
+              {activeSources.length} chunk{activeSources.length > 1 ? "s" : ""}
+            </span>
+          )}
+        </div>
+        <ScrollArea className="min-h-0 flex-1">
+          <div className="p-5">
+            <SourcesList
+              key={activeId ?? "none"}
+              sources={activeSources}
+              pending={activeTurn?.status === "streaming"}
+              failed={activeTurn?.status === "error"}
+              highlight={highlight}
+            />
+          </div>
+        </ScrollArea>
+      </aside>
+    </div>
+  );
+}
+
+/* ───────────────────────────────────────────────────────────────── */
+
+function EmptyState({ onPick }: { onPick: (prompt: string) => void }) {
+  return (
+    <motion.div
+      initial={{ opacity: 0, y: 16 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: 0.6, ease }}
+      className="w-full max-w-2xl text-center"
+    >
+      <div className="mx-auto mb-6 flex h-12 w-12 items-center justify-center rounded-2xl border border-zinc-800 bg-gradient-to-br from-indigo-500/25 to-zinc-900 shadow-[0_0_40px_-12px_rgba(99,102,241,0.8)]">
+        <Sparkles className="h-5 w-5 text-indigo-300" />
+      </div>
+      <h2 className="text-3xl font-semibold tracking-tight text-zinc-50 sm:text-4xl">What do you want to know?</h2>
+      <p className="mx-auto mt-3 max-w-md text-sm leading-6 text-zinc-400">
+        Ask anything about your ingested documents. Every answer is grounded in them and cites its sources.
+      </p>
+      <div className="mt-8 flex flex-row flex-wrap justify-center gap-2">
+        {SUGGESTED_PROMPTS.map(({ icon: Icon, label, prompt }, i) => (
+          <motion.button
+            key={label}
+            type="button"
+            title={prompt}
+            onClick={() => onPick(prompt)}
+            initial={{ opacity: 0, y: 8 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.4, delay: 0.15 + i * 0.07, ease }}
+            className="group inline-flex items-center gap-2 rounded-lg border border-zinc-800 bg-zinc-900/60 px-3 py-2 text-sm text-zinc-400 transition-colors duration-200 hover:border-zinc-700 hover:bg-zinc-800/80 hover:text-zinc-100"
+          >
+            <Icon className="h-3.5 w-3.5 text-zinc-500 transition-colors group-hover:text-indigo-400" />
+            {label}
+          </motion.button>
+        ))}
+      </div>
+    </motion.div>
+  );
+}
+
+function TurnView({
+  turn,
+  active,
+  onSelect,
+  onCite,
+  onHoverCite,
+}: {
+  turn: Turn;
+  active: boolean;
+  onSelect: () => void;
+  onCite: (n: number) => void;
+  onHoverCite: (n: number | null) => void;
+}) {
+  const { answer, sources } = parseChatStream(turn.raw);
+  const streaming = turn.status === "streaming";
+
+  return (
+    <div className="space-y-5">
+      {/* User bubble */}
+      <motion.div
+        initial={{ opacity: 0, y: 10 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.35, ease }}
+        className="flex justify-end"
+      >
+        <div className="max-w-[85%] whitespace-pre-wrap break-words rounded-2xl rounded-br-md bg-zinc-800 px-4 py-2.5 text-[15px] leading-6 text-zinc-100">
+          {turn.question}
+        </div>
+      </motion.div>
+
+      {/* Assistant message */}
+      <motion.div
+        initial={{ opacity: 0, y: 10 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.4, delay: 0.08, ease }}
+        className="flex gap-3.5"
+      >
+        <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-zinc-800 bg-gradient-to-br from-indigo-500/30 to-zinc-900">
+          <Sparkles className="h-3.5 w-3.5 text-indigo-300" />
+        </div>
+
+        <div className="min-w-0 flex-1 pt-0.5">
+          {turn.status === "error" ? (
+            <p className="flex items-start gap-2 rounded-lg border border-red-500/20 bg-red-500/10 px-3 py-2 text-sm text-red-300">
+              <CircleAlert className="mt-0.5 h-4 w-4 shrink-0" />
+              <span className="break-words">{turn.error}</span>
+            </p>
+          ) : answer ? (
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              transition={{ duration: 0.4 }}
+              className="whitespace-pre-wrap break-words text-[15px] leading-7 text-zinc-200"
+            >
+              {renderAnswer(answer, onCite, onHoverCite)}
+              {streaming && sources === null && (
+                <span className="ml-1 inline-block h-[18px] w-[3px] animate-pulse rounded-full bg-indigo-400 align-text-bottom" />
+              )}
+            </motion.div>
+          ) : (
+            <p className="flex items-center gap-2 pt-0.5 text-sm text-zinc-500">
+              <LoaderCircle className="h-4 w-4 animate-spin text-indigo-400" />
+              <span className="animate-pulse">Searching your documents…</span>
+            </p>
+          )}
+
+          {sources !== null && sources.length > 0 && (
+            <motion.button
+              type="button"
+              onClick={onSelect}
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              className={cn(
+                "mt-3 inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs transition-colors",
+                active
+                  ? "border-indigo-500/30 bg-indigo-500/10 text-indigo-300"
+                  : "border-zinc-800 text-zinc-500 hover:border-zinc-700 hover:text-zinc-200"
+              )}
+            >
+              <BookOpen className="h-3 w-3" />
+              {active ? "Showing" : "Show"} {sources.length} source{sources.length > 1 ? "s" : ""}
+            </motion.button>
+          )}
+        </div>
+      </motion.div>
+    </div>
+  );
+}
+
+// "[n]" citations become clickable pills linked to the Sources sidebar; the rest stays plain text.
+function renderAnswer(
+  text: string,
+  onCite: (n: number) => void,
+  onHoverCite: (n: number | null) => void
+): ReactNode[] {
+  return text.split(/(\[\d+\])/g).map((part, i) => {
+    const match = /^\[(\d+)\]$/.exec(part);
+    if (!match) return <span key={i}>{part}</span>;
+    const n = Number(match[1]);
+    return (
+      <button
+        key={i}
+        type="button"
+        onClick={() => onCite(n)}
+        onMouseEnter={() => onHoverCite(n)}
+        onMouseLeave={() => onHoverCite(null)}
+        className="mx-0.5 inline-flex h-[18px] min-w-[18px] -translate-y-px items-center justify-center rounded-md border border-indigo-500/30 bg-indigo-500/15 px-1 align-middle text-[10px] font-semibold text-indigo-300 transition hover:border-indigo-400/60 hover:bg-indigo-500/25"
+      >
+        {n}
+      </button>
+    );
+  });
+}
+
+function SourcesList({
+  sources,
+  pending,
+  failed,
+  highlight,
+}: {
+  sources: Source[] | null;
+  pending: boolean;
+  failed: boolean;
+  highlight: number | null;
+}) {
+  if (sources === null && pending) {
+    return (
+      <div className="space-y-3">
+        {[0, 1, 2].map((i) => (
+          <div key={i} className="flex gap-4 rounded-xl border border-zinc-800 bg-zinc-900 p-4">
+            <div className="h-7 w-5 animate-pulse rounded bg-zinc-800" />
+            <div className="flex-1 space-y-2">
+              <div className="h-3 w-24 animate-pulse rounded bg-zinc-800" />
+              <div className="h-3 w-full animate-pulse rounded bg-zinc-800" />
+              <div className="h-3 w-4/5 animate-pulse rounded bg-zinc-800" />
+            </div>
+          </div>
+        ))}
+      </div>
+    );
+  }
+
+  if (sources === null || sources.length === 0) {
+    const message = failed
+      ? "This request failed, so no sources were returned."
+      : sources === null
+        ? "Sources for the selected answer appear here, ranked by similarity."
+        : "No chunk passed the similarity threshold, so the model was not given any context.";
+    return (
+      <div className="flex flex-col items-center rounded-xl border border-dashed border-zinc-800 px-5 py-10 text-center">
+        <BookOpen className="mb-3 h-5 w-5 text-zinc-600" />
+        <p className="text-sm leading-6 text-zinc-500">{message}</p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-3">
+      {sources.map((s, i) => {
+        const n = i + 1;
+        const lit = highlight === n;
+        return (
+          <motion.div
+            key={s.id}
+            id={`source-${n}`}
+            initial={{ opacity: 0, x: 16 }}
+            animate={{ opacity: 1, x: 0 }}
+            transition={{ duration: 0.4, delay: i * 0.07, ease }}
+          >
+            <Card
+              className={cn(
+                "group flex gap-4 border-zinc-800 bg-zinc-900 p-4 shadow-none transition-all duration-300",
+                "hover:border-indigo-500/40 hover:shadow-[0_0_0_1px_rgba(99,102,241,0.2),0_0_24px_-8px_rgba(99,102,241,0.45)]",
+                lit && "border-indigo-500/60 shadow-[0_0_0_1px_rgba(99,102,241,0.3),0_0_24px_-6px_rgba(99,102,241,0.6)]"
+              )}
+            >
+              <span className="w-6 shrink-0 bg-gradient-to-b from-zinc-100 to-indigo-400 bg-clip-text text-center text-3xl font-semibold leading-none tabular-nums text-transparent">
+                {n}
+              </span>
+              <div className="min-w-0 flex-1">
+                <div className="mb-2 flex items-center gap-2">
+                  <span className="shrink-0 rounded-md border border-zinc-700/60 bg-zinc-800/80 px-1.5 py-0.5 font-mono text-[10px] tracking-wide text-zinc-400">
+                    Similarity: {s.similarity.toFixed(2)}
+                  </span>
+                  <div className="h-1 flex-1 overflow-hidden rounded-full bg-zinc-800">
+                    <div
+                      className="h-full rounded-full bg-gradient-to-r from-indigo-500 to-violet-400"
+                      style={{ width: `${Math.round(Math.max(0, Math.min(1, s.similarity)) * 100)}%` }}
+                    />
+                  </div>
+                </div>
+                <p className="line-clamp-5 whitespace-pre-wrap break-words text-xs leading-5 text-zinc-400 transition-colors group-hover:text-zinc-300">
+                  {s.content}
+                </p>
+              </div>
+            </Card>
+          </motion.div>
+        );
+      })}
     </div>
   );
 }
