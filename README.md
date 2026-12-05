@@ -131,12 +131,12 @@ Open [http://localhost:3000](http://localhost:3000), then:
 
 | # | Question | Faithfulness | Relevance | Retrieval count |
 |---|---|---|---|---|
-| 1 | | | | |
-| 2 | | | | |
-| 3 | | | | |
-| 4 | | | | |
-| 5 | | | | |
-| | **Average** | | | |
+| 1 | What is the candidate's primary programming language?| 1.00| 1.00| 0|
+| 2 | Which companies has the candidate worked at?| 1.00| 1.00| 0|
+| 3 | What ML frameworks does the candidate use?| 1.00| | 0|
+| 4 | Summarize experience with LLMs.| 1.00| 1.00| 0|
+| 5 | What is the educational background?| 1.00| 1.00| 0|
+| | **Average** | 1.00| 1.00| 0|
 
 **Observations:** _TBD_
 
