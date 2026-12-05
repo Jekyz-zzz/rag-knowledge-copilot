@@ -8,7 +8,7 @@ A retrieval-augmented generation (RAG) app that answers questions **only** from 
 - **Inline citations + Sources panel**: retrieved chunks are numbered `[1]…[k]` in the prompt, and the model cites them inline. After the answer finishes streaming, the same chunks appear in a Sources panel with their similarity scores, so every statement can be traced back to its source text.
 - **Anti-hallucination refusal**: a strict grounding prompt (temperature 0.2) answers only from the retrieved context. If the answer isn't there, the app returns exactly *"I don't have enough information in the provided documents."* When no chunk clears the similarity threshold, it returns that refusal without calling the LLM at all.
 - **Eval dashboard**: one click runs the eval dataset through the full pipeline and scores each answer with an LLM judge for **faithfulness** and **relevance**. It shows averages plus a per-question table with retrieval counts.
-- **Document management**: the Ingest tab lists every ingested document with its chunk count and date. Deleting one (after a confirmation dialog) removes its chunks too, via `ON DELETE CASCADE`.
+- **Document management**: the Ingest tab lists every ingested document with its chunk count and date. Deleting one requires the admin password (`ADMIN_SECRET`) and removes its chunks too, via `ON DELETE CASCADE`.
 - **Query logging**: every chat request is stored with its answer, the retrieved chunk IDs and similarity scores, and end-to-end latency, ready for debugging and future feedback loops.
 
 ## Architecture
@@ -95,6 +95,7 @@ GROQ_API_KEY=gsk_...
 GEMINI_API_KEY=AIza...
 NEXT_PUBLIC_SUPABASE_URL=https://<project-ref>.supabase.co
 SUPABASE_SERVICE_ROLE_KEY=sb_secret_...
+ADMIN_SECRET=<long random string>
 ```
 
 | Variable | Where to get it |
@@ -103,6 +104,7 @@ SUPABASE_SERVICE_ROLE_KEY=sb_secret_...
 | `GEMINI_API_KEY` | [aistudio.google.com](https://aistudio.google.com) → Get API key |
 | `NEXT_PUBLIC_SUPABASE_URL` | Supabase → Project Settings → API → Project URL |
 | `SUPABASE_SERVICE_ROLE_KEY` | Supabase → Project Settings → API Keys → **Secret key** (or the legacy `service_role` key) |
+| `ADMIN_SECRET` | Any long random string you choose, e.g. `node -e "console.log(require('crypto').randomBytes(24).toString('base64url'))"`. Required to delete documents. |
 
 > **Use the secret key, not the publishable key.** The publishable key (`sb_publishable_...`) lacks write access, so ingest fails with `permission denied for table documents`. The secret key is used only on the server and is never sent to the browser.
 
@@ -148,7 +150,7 @@ app/
   api/ingest/route.ts      Chunk → embed → store
   api/chat/route.ts        Retrieve → stream grounded answer → log query
   api/eval/route.ts        Run eval dataset + LLM-as-judge scoring
-  api/documents/route.ts   List documents (GET) / delete one (DELETE ?id=)
+  api/documents/route.ts   List documents (GET) / delete one (DELETE ?id=, admin password)
 components/                Chat, Upload, EvalDashboard (client components)
 lib/
   chunker.ts               Paragraph-aware chunking with overlap
@@ -166,4 +168,5 @@ scripts/eval-dataset.json  Evaluation questions
 - **Multi-document filtering**: retrieval searches every document. A `document_id` filter in `match_chunks` would let users scope questions.
 - **Reranking**: top-k comes from cosine similarity alone. A cross-encoder reranker would improve precision on larger corpora.
 - **Judge bias**: the judge and the generator are the same model, which can inflate scores. A different or stronger judge, plus a few human-labeled answers, would make the metrics more trustworthy.
+- **Basic auth only**: deleting is protected by one shared admin password with no rate limiting, and the rest of the app (chat, ingest, document list) is open. Real user accounts would be the next step before a public deployment.
 - **Single-turn**: no conversation memory yet. Each question is answered independently.

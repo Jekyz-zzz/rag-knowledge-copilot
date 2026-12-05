@@ -1,3 +1,4 @@
+import { createHash, timingSafeEqual } from "node:crypto";
 import { NextResponse } from "next/server";
 import { supabaseServer } from "@/lib/supabase";
 
@@ -52,9 +53,26 @@ export async function GET() {
   }
 }
 
-// DELETE /api/documents?id=<uuid> → { deleted: id }. Chunks go with it via ON DELETE CASCADE.
+const sha256 = (s: string) => createHash("sha256").update(s).digest();
+
+// Compares the Authorization header ("<secret>" or "Bearer <secret>") with ADMIN_SECRET.
+// Fails closed when ADMIN_SECRET is unset, and compares fixed-length hashes in constant time.
+function isAuthorized(req: Request): boolean {
+  const secret = process.env.ADMIN_SECRET;
+  const header = req.headers.get("authorization");
+  if (!secret || !header) return false;
+  const provided = header.replace(/^Bearer\s+/i, "");
+  return timingSafeEqual(sha256(provided), sha256(secret));
+}
+
+// DELETE /api/documents?id=<uuid> with header Authorization: <ADMIN_SECRET>
+// → { deleted: id }. Chunks go with it via ON DELETE CASCADE.
 export async function DELETE(req: Request) {
   try {
+    if (!isAuthorized(req)) {
+      return NextResponse.json({ error: "Unauthorized: wrong or missing admin password" }, { status: 401 });
+    }
+
     const id = new URL(req.url).searchParams.get("id");
     if (!id || !UUID_RE.test(id)) {
       return NextResponse.json({ error: "A valid document id is required" }, { status: 400 });

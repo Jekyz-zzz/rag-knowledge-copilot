@@ -1,11 +1,10 @@
 "use client";
 
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { CircleAlert, CircleCheck, FileText, FileUp, Inbox, LoaderCircle, RefreshCw, Trash2 } from "lucide-react";
+import { CircleAlert, CircleCheck, FileText, FileUp, Inbox, KeyRound, LoaderCircle, RefreshCw, Trash2 } from "lucide-react";
 import {
   AlertDialog,
-  AlertDialogAction,
   AlertDialogCancel,
   AlertDialogContent,
   AlertDialogDescription,
@@ -159,6 +158,9 @@ function IngestedDocuments({ refreshSignal }: { refreshSignal: number }) {
   const [error, setError] = useState<string | null>(null);
   const [toDelete, setToDelete] = useState<DocumentSummary | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [password, setPassword] = useState("");
+  const [dialogError, setDialogError] = useState<string | null>(null);
+  const passwordRef = useRef<HTMLInputElement>(null);
 
   const load = useCallback(async (signal?: AbortSignal) => {
     setLoading(true);
@@ -183,19 +185,51 @@ function IngestedDocuments({ refreshSignal }: { refreshSignal: number }) {
     return () => controller.abort();
   }, [load, refreshSignal]);
 
-  async function confirmDelete() {
-    const doc = toDelete;
-    if (!doc) return;
+  function openDelete(doc: DocumentSummary) {
+    setToDelete(doc);
+    setPassword("");
+    setDialogError(null);
+  }
+
+  function closeDelete() {
+    if (deletingId) return; // don't close mid-request
     setToDelete(null);
+    setPassword("");
+    setDialogError(null);
+  }
+
+  // The dialog stays open until the server accepts the admin password.
+  async function confirmDelete(e: FormEvent) {
+    e.preventDefault();
+    const doc = toDelete;
+    if (!doc || deletingId) return;
+    if (!password) {
+      setDialogError("Enter the admin password to delete.");
+      passwordRef.current?.focus();
+      return;
+    }
+
     setDeletingId(doc.id);
-    setError(null);
+    setDialogError(null);
     try {
-      const res = await fetch(`/api/documents?id=${encodeURIComponent(doc.id)}`, { method: "DELETE" });
+      const res = await fetch(`/api/documents?id=${encodeURIComponent(doc.id)}`, {
+        method: "DELETE",
+        headers: { Authorization: password },
+      });
+      if (res.status === 401) {
+        setDialogError("Wrong admin password. Try again.");
+        setPassword("");
+        requestAnimationFrame(() => passwordRef.current?.focus());
+        return;
+      }
       const data = (await res.json().catch(() => ({}))) as { error?: string };
       if (!res.ok) throw new Error(data.error ?? `Delete failed (${res.status})`);
+
+      setToDelete(null);
+      setPassword("");
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Delete failed");
+      setDialogError(err instanceof Error ? err.message : "Delete failed");
     } finally {
       setDeletingId(null);
     }
@@ -295,7 +329,7 @@ function IngestedDocuments({ refreshSignal }: { refreshSignal: number }) {
                           variant="ghost"
                           size="icon"
                           aria-label={`Delete ${doc.title}`}
-                          onClick={() => setToDelete(doc)}
+                          onClick={() => openDelete(doc)}
                           disabled={deletingId !== null}
                           className="h-8 w-8 text-red-400/80 hover:bg-red-500/10 hover:text-red-400"
                         >
@@ -311,25 +345,74 @@ function IngestedDocuments({ refreshSignal }: { refreshSignal: number }) {
         ) : null}
       </CardContent>
 
-      <AlertDialog open={toDelete !== null} onOpenChange={(open) => !open && setToDelete(null)}>
-        <AlertDialogContent className="border-zinc-800 bg-zinc-900">
-          <AlertDialogHeader>
-            <AlertDialogTitle>Delete this document?</AlertDialogTitle>
-            <AlertDialogDescription>
-              <span className="font-medium text-zinc-200">“{toDelete?.title}”</span> and its{" "}
-              {toDelete?.chunk_count ?? 0} chunks will be permanently removed. The chat will no longer be able to
-              cite it. This can’t be undone.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel className="border-zinc-700 bg-transparent hover:bg-zinc-800">Cancel</AlertDialogCancel>
-            <AlertDialogAction
-              onClick={() => void confirmDelete()}
-              className="bg-red-500 text-white hover:bg-red-600"
-            >
-              <Trash2 /> Delete
-            </AlertDialogAction>
-          </AlertDialogFooter>
+      <AlertDialog open={toDelete !== null} onOpenChange={(open) => !open && closeDelete()}>
+        <AlertDialogContent
+          className="border-zinc-800 bg-zinc-900"
+          onOpenAutoFocus={(e) => {
+            e.preventDefault();
+            passwordRef.current?.focus();
+          }}
+        >
+          <form onSubmit={(e) => void confirmDelete(e)} className="grid gap-4">
+            <AlertDialogHeader>
+              <AlertDialogTitle>Delete this document?</AlertDialogTitle>
+              <AlertDialogDescription>
+                <span className="font-medium text-zinc-200">“{toDelete?.title}”</span> and its{" "}
+                {toDelete?.chunk_count ?? 0} chunks will be permanently removed. The chat will no longer be able to
+                cite it. This can’t be undone.
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+
+            <div className="space-y-2">
+              <label htmlFor="admin-password" className="flex items-center gap-1.5 text-sm font-medium text-zinc-300">
+                <KeyRound className="h-3.5 w-3.5 text-zinc-500" /> Admin password
+              </label>
+              <Input
+                id="admin-password"
+                ref={passwordRef}
+                type="password"
+                autoComplete="current-password"
+                value={password}
+                onChange={(e) => {
+                  setPassword(e.target.value);
+                  if (dialogError) setDialogError(null);
+                }}
+                disabled={deletingId !== null}
+                placeholder="Required to delete"
+                aria-invalid={dialogError !== null}
+                className={cn(field, dialogError && "border-red-500/60 focus-visible:border-red-500/60 focus-visible:ring-red-500/15")}
+              />
+              <AnimatePresence>
+                {dialogError && (
+                  <motion.p
+                    role="alert"
+                    initial={{ opacity: 0, y: -4 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0 }}
+                    className="flex items-start gap-2 rounded-md border border-red-500/20 bg-red-500/10 px-3 py-2 text-sm text-red-300"
+                  >
+                    <CircleAlert className="mt-0.5 h-4 w-4 shrink-0" />
+                    {dialogError}
+                  </motion.p>
+                )}
+              </AnimatePresence>
+            </div>
+
+            <AlertDialogFooter>
+              <AlertDialogCancel
+                type="button"
+                disabled={deletingId !== null}
+                className="border-zinc-700 bg-transparent hover:bg-zinc-800"
+              >
+                Cancel
+              </AlertDialogCancel>
+              {/* A plain submit button, not AlertDialogAction: that one would close the dialog before the server answers. */}
+              <Button type="submit" disabled={deletingId !== null} className="bg-red-500 text-white hover:bg-red-600">
+                {deletingId ? <LoaderCircle className="animate-spin" /> : <Trash2 />}
+                {deletingId ? "Deleting…" : "Delete"}
+              </Button>
+            </AlertDialogFooter>
+          </form>
         </AlertDialogContent>
       </AlertDialog>
     </Card>
