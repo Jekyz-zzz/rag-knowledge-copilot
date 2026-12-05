@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { retrieve, type RetrievedChunk } from "@/lib/retriever";
 import { answerStream } from "@/lib/llm";
+import { sanitizeHistory } from "@/lib/history";
 import { supabaseServer } from "@/lib/supabase";
 import { SOURCES_DELIMITER, type Source } from "@/lib/sources";
 
@@ -27,8 +28,16 @@ export async function POST(req: Request) {
     if (!question) {
       return NextResponse.json({ error: "question is required" }, { status: 400 });
     }
+    const history = sanitizeHistory((body as Record<string, unknown>).history);
+    if (history === null) {
+      return NextResponse.json({ error: "history must be an array of { role, content }" }, { status: 400 });
+    }
 
-    const contexts: RetrievedChunk[] = await retrieve(question);
+    // A follow-up like "what about his education?" has too little to search on by itself,
+    // so the previous user question is included in the retrieval query.
+    const previousQuestion = history.findLast((m) => m.role === "user")?.content;
+    const retrievalQuery = previousQuestion ? `${previousQuestion}\n${question}` : question;
+    const contexts: RetrievedChunk[] = await retrieve(retrievalQuery);
 
     const encoder = new TextEncoder();
     const stream = new ReadableStream<Uint8Array>({
@@ -37,7 +46,7 @@ export async function POST(req: Request) {
         // catch cannot see them: log them here.
         let fullAnswer = "";
         try {
-          for await (const delta of answerStream(question, contexts)) {
+          for await (const delta of answerStream(question, contexts, history)) {
             fullAnswer += delta;
             controller.enqueue(encoder.encode(delta));
           }

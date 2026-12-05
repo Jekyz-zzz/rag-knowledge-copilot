@@ -21,6 +21,7 @@ import {
   Code,
   Layers,
   LoaderCircle,
+  RotateCcw,
   Sparkles,
   type LucideIcon,
 } from "lucide-react";
@@ -30,6 +31,7 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import { parseChatStream, type Source } from "@/lib/sources";
+import { MAX_HISTORY_MESSAGES, type ChatMessage } from "@/lib/history";
 
 // Short chip label, full question sent on click.
 const SUGGESTED_PROMPTS: { icon: LucideIcon; label: string; prompt: string }[] = [
@@ -38,7 +40,7 @@ const SUGGESTED_PROMPTS: { icon: LucideIcon; label: string; prompt: string }[] =
   { icon: Layers, label: "ML frameworks", prompt: "Which ML frameworks does the candidate use?" },
 ];
 
-// Each turn is still a single, independent request to /api/chat: the history is UI-only.
+// One question + its streamed answer. Finished turns are also sent back to /api/chat as history.
 interface Turn {
   id: number;
   question: string;
@@ -81,6 +83,16 @@ export default function Chat() {
     const question = text.trim();
     if (!question || busy) return;
 
+    // Snapshot of the conversation before this question: completed turns only (failed ones are skipped),
+    // with the answer text stripped of the sources trailer.
+    const history: ChatMessage[] = turns
+      .filter((t) => t.status === "done")
+      .flatMap((t): ChatMessage[] => [
+        { role: "user", content: t.question },
+        { role: "assistant", content: parseChatStream(t.raw).answer },
+      ])
+      .slice(-MAX_HISTORY_MESSAGES);
+
     const id = nextId.current++;
     const update = (patch: (t: Turn) => Partial<Turn>) =>
       setTurns((ts) => ts.map((t) => (t.id === id ? { ...t, ...patch(t) } : t)));
@@ -95,7 +107,7 @@ export default function Chat() {
       const res = await fetch("/api/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ question }),
+        body: JSON.stringify({ question, history }),
       });
       if (!res.ok || !res.body) {
         const data = (await res.json().catch(() => ({}))) as { error?: string };
@@ -115,6 +127,15 @@ export default function Chat() {
     } catch (err) {
       update(() => ({ status: "error", error: err instanceof Error ? err.message : "Something went wrong" }));
     }
+  }
+
+  // Clears the thread, which also clears the history sent with the next question.
+  function newChat() {
+    if (busy) return;
+    setTurns([]);
+    setActiveId(null);
+    setHighlight(null);
+    inputRef.current?.focus();
   }
 
   function onSubmit(e: FormEvent) {
@@ -221,9 +242,27 @@ export default function Chat() {
               </Button>
             </div>
           </form>
-          <p className="hidden pt-2 text-center text-[11px] text-zinc-600 sm:block">
-            Answers come only from your ingested documents · Enter to send, Shift + Enter for a new line
-          </p>
+          <div className="flex items-center justify-center gap-2 pt-2 text-[11px] text-zinc-600">
+            <span className="hidden sm:inline">
+              Answers come only from your ingested documents · Enter to send, Shift + Enter for a new line
+            </span>
+            {turns.length > 0 && (
+              <>
+                <span aria-hidden className="hidden sm:inline">
+                  ·
+                </span>
+                <button
+                  type="button"
+                  onClick={newChat}
+                  disabled={busy}
+                  className="inline-flex items-center gap-1 rounded text-zinc-500 transition-colors hover:text-zinc-200 disabled:pointer-events-none disabled:opacity-50"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  New chat
+                </button>
+              </>
+            )}
+          </div>
         </div>
       </section>
 
