@@ -1,7 +1,18 @@
 "use client";
 
-import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+  type KeyboardEvent,
+  type ReactNode,
+} from "react";
 import { AnimatePresence, motion } from "framer-motion";
+import ReactMarkdown, { type Components } from "react-markdown";
+import remarkGfm from "remark-gfm";
 import {
   ArrowUp,
   BookOpen,
@@ -334,12 +345,21 @@ function TurnView({
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               transition={{ duration: 0.4 }}
-              className="whitespace-pre-wrap break-words text-[15px] leading-7 text-zinc-200"
-            >
-              {renderAnswer(answer, onCite, onHoverCite)}
-              {streaming && sources === null && (
-                <span className="ml-1 inline-block h-[18px] w-[3px] animate-pulse rounded-full bg-indigo-400 align-text-bottom" />
+              className={cn(
+                "prose prose-invert prose-sm max-w-none break-words text-zinc-200",
+                "prose-headings:text-zinc-50 prose-strong:text-zinc-50",
+                "prose-a:text-indigo-400 prose-a:no-underline hover:prose-a:underline",
+                "prose-code:rounded prose-code:bg-zinc-800 prose-code:px-1.5 prose-code:py-0.5 prose-code:font-normal prose-code:text-zinc-100 prose-code:before:content-none prose-code:after:content-none",
+                "prose-pre:border prose-pre:border-zinc-800 prose-pre:bg-zinc-900",
+                "prose-th:text-zinc-100 prose-td:border-zinc-800 prose-thead:border-zinc-700 prose-hr:border-zinc-800",
+                streaming && sources === null && "streaming-cursor"
               )}
+            >
+              <CitationContext.Provider value={{ onCite, onHoverCite }}>
+                <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
+                  {linkCitations(answer)}
+                </ReactMarkdown>
+              </CitationContext.Provider>
             </motion.div>
           ) : (
             <p className="flex items-center gap-2 pt-0.5 text-sm text-zinc-500">
@@ -371,30 +391,66 @@ function TurnView({
   );
 }
 
-// "[n]" citations become clickable pills linked to the Sources sidebar; the rest stays plain text.
-function renderAnswer(
-  text: string,
-  onCite: (n: number) => void,
-  onHoverCite: (n: number | null) => void
-): ReactNode[] {
-  return text.split(/(\[\d+\])/g).map((part, i) => {
-    const match = /^\[(\d+)\]$/.exec(part);
-    if (!match) return <span key={i}>{part}</span>;
-    const n = Number(match[1]);
-    return (
-      <button
-        key={i}
-        type="button"
-        onClick={() => onCite(n)}
-        onMouseEnter={() => onHoverCite(n)}
-        onMouseLeave={() => onHoverCite(null)}
-        className="mx-0.5 inline-flex h-[18px] min-w-[18px] -translate-y-px items-center justify-center rounded-md border border-indigo-500/30 bg-indigo-500/15 px-1 align-middle text-[10px] font-semibold text-indigo-300 transition hover:border-indigo-400/60 hover:bg-indigo-500/25"
-      >
-        {n}
-      </button>
-    );
-  });
+/* ── Markdown answer rendering ─────────────────────────────────────── */
+
+const CitationContext = createContext<{
+  onCite: (n: number) => void;
+  onHoverCite: (n: number | null) => void;
+}>({ onCite: () => undefined, onHoverCite: () => undefined });
+
+const CITE_HREF = /^#cite-(\d+)$/;
+
+// Matches "[n]" (not an existing link) and the "【n】" / "【n†L3-L5】" form gpt-oss sometimes emits.
+const CITATION = /\[(\d+)\](?!\()|【(\d+)(?:†[^】]*)?】/g;
+
+// Turns citations into "[n](#cite-n)" links so the Markdown renderer hands them to CiteLink.
+// Code spans and fenced blocks (including one still open mid-stream) are left untouched.
+function linkCitations(markdown: string): string {
+  return markdown
+    // gpt-oss uses narrow no-break spaces (U+202F) in dates/numbers; Inter renders them almost invisibly.
+    .replace(/ /g, " ")
+    .split(/(```[\s\S]*?(?:```|$)|`[^`\n]*`)/g)
+    .map((part, i) =>
+      i % 2 === 1
+        ? part
+        : part.replace(CITATION, (_m, a: string | undefined, b: string | undefined) => {
+            const n = a ?? b;
+            return `[${n}](#cite-${n})`;
+          })
+    )
+    .join("");
 }
+
+// "[n]" citations render as clickable pills linked to the Sources sidebar; other links open in a new tab.
+function CiteLink({ href, children }: { href?: string; children?: ReactNode }) {
+  const { onCite, onHoverCite } = useContext(CitationContext);
+  const match = CITE_HREF.exec(href ?? "");
+  if (!match) {
+    return (
+      <a href={href} target="_blank" rel="noopener noreferrer">
+        {children}
+      </a>
+    );
+  }
+  const n = Number(match[1]);
+  return (
+    <button
+      type="button"
+      onClick={() => onCite(n)}
+      onMouseEnter={() => onHoverCite(n)}
+      onMouseLeave={() => onHoverCite(null)}
+      aria-label={`Source ${n}`}
+      className="not-prose mx-0.5 inline-flex h-[18px] min-w-[18px] -translate-y-px items-center justify-center rounded-md border border-indigo-500/30 bg-indigo-500/15 px-1 align-middle text-[10px] font-semibold leading-none text-indigo-300 transition hover:border-indigo-400/60 hover:bg-indigo-500/25"
+    >
+      {n}
+    </button>
+  );
+}
+
+// Module-level so the component identities stay stable while the answer streams in.
+const markdownComponents: Components = {
+  a: ({ href, children }) => <CiteLink href={href}>{children}</CiteLink>,
+};
 
 function SourcesList({
   sources,

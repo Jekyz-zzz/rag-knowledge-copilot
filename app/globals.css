@@ -74,3 +74,25 @@
     font-feature-settings: "rlig" 1, "calt" 1;
   }
 }
+
+/* Blinking caret at the end of a streaming Markdown answer (after the last paragraph or list item). */
+@layer components {
+  .streaming-cursor > :last-child:not(ul, ol, pre, table)::after,
+  .streaming-cursor > :is(ul, ol):last-child > li:last-child::after {
+    content: "";
+    display: inline-block;
+    width: 3px;
+    height: 1.1em;
+    margin-left: 0.25rem;
+    border-radius: 9999px;
+    background: #818cf8; /* indigo-400 */
+    vertical-align: text-bottom;
+    animation: caret-pulse 1.2s ease-in-out infinite;
+  }
+}
+
+@keyframes caret-pulse {
+  50% {
+    opacity: 0.25;
+  }
+}
