@@ -69,6 +69,86 @@ export interface UrlExtraction {
   /** <title> of the page, or the file name for a linked PDF. Empty if none. */
   pageTitle: string;
   finalUrl: string;
+  /** Which extractor produced the text. */
+  via: "cheerio" | "jina";
+}
+
+/* ── Block / CAPTCHA page detection ────────────────────────────────── */
+
+export const BLOCKED_MESSAGE =
+  "Failed to fetch content: The website is blocking access or requires a CAPTCHA. Please try another URL.";
+
+// Phrases that only appear on interstitial/challenge pages.
+const STRONG_BLOCK_SIGNS = [
+  /just a moment\.{0,3}/i,
+  /attention required/i,
+  /checking (?:if the site connection is secure|your browser)/i,
+  /verify (?:that )?you are (?:a )?human/i,
+  /enable javascript and cookies to continue/i,
+  /cf-(?:browser-verification|chl)/i,
+  /performing security verification/i,
+  /blocked by network security/i,
+];
+// Words a real article can legitimately contain ("Cloudflare" in a CDN article), so they only count
+// on short pages, which is what block pages are.
+const WEAK_BLOCK_SIGNS = [/\bcloudflare\b/i, /\bcaptcha\b/i, /access denied/i];
+const SHORT_PAGE_CHARS = 2000;
+
+/** True if the text looks like a bot-protection, CAPTCHA or access-denied page rather than content. */
+export function looksBlocked(text: string, title = ""): boolean {
+  const head = `${title}\n${text.slice(0, 1500)}`;
+  if (STRONG_BLOCK_SIGNS.some((p) => p.test(head))) return true;
+  return text.length < SHORT_PAGE_CHARS && WEAK_BLOCK_SIGNS.some((p) => p.test(head));
+}
+
+/* ── Jina Reader fallback ──────────────────────────────────────────── */
+
+const JINA_TIMEOUT_MS = 25_000;
+
+/**
+ * Fetches a page through Jina Reader (https://r.jina.ai/<url>), which renders it remotely and returns
+ * clean Markdown. Used when direct fetching is blocked or yields too little text.
+ * Callers must have validated the URL as public first: it is sent to a third-party service.
+ */
+export async function extractUrlViaJina(url: string): Promise<UrlExtraction> {
+  let res: Response;
+  try {
+    res = await fetch(`https://r.jina.ai/${url}`, {
+      signal: AbortSignal.timeout(JINA_TIMEOUT_MS),
+      headers: { Accept: "text/plain" },
+    });
+  } catch (err) {
+    if (err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError")) {
+      throw new IngestError(504, `Jina Reader did not respond within ${JINA_TIMEOUT_MS / 1000} seconds.`);
+    }
+    throw new IngestError(502, `Could not reach Jina Reader (${errorMessage(err)}).`);
+  }
+  if (res.status !== 200) {
+    await res.body?.cancel().catch(() => undefined);
+    // 451: the publisher has asked Jina to stop accessing the domain, i.e. the site blocks automated access.
+    if (res.status === 451) throw new IngestError(400, BLOCKED_MESSAGE);
+    throw new IngestError(502, `Jina Reader returned HTTP ${res.status}.`);
+  }
+
+  const raw = new TextDecoder("utf-8").decode(await readCapped(res, MAX_URL_BYTES));
+  // Response format: "Title: …\n\nURL Source: …\n\n[Warning: …\n\n]Markdown Content:\n<markdown>"
+  const marker = raw.indexOf("Markdown Content:");
+  const header = marker >= 0 ? raw.slice(0, marker) : "";
+  const body = marker >= 0 ? raw.slice(marker + "Markdown Content:".length) : raw;
+  const title = /^Title:[ \t]*(.*)$/m.exec(header)?.[1]?.trim() ?? "";
+  const warning = /^Warning:[ \t]*(.*)$/m.exec(header)?.[1]?.trim() ?? "";
+  const text = normalizeText(body);
+
+  // Jina's own warning is the clearest signal: "This page maybe requiring CAPTCHA…", or the target
+  // refusing it ("Target URL returned error 403: Forbidden", also 401/429/503).
+  if (/captcha/i.test(warning) || /returned error (?:401|403|429|503)\b/i.test(warning) || looksBlocked(text, title)) {
+    throw new IngestError(400, BLOCKED_MESSAGE);
+  }
+  // e.g. "Target URL returned error 404: Not Found": Jina got an error page, not content.
+  if (/returned error \d{3}/i.test(warning)) {
+    throw new IngestError(422, `The page could not be loaded (${warning}).`);
+  }
+  return { text, pageTitle: title, finalUrl: url, via: "jina" };
 }
 
 export async function extractUrlText(rawUrl: string): Promise<UrlExtraction> {
@@ -86,13 +166,13 @@ export async function extractUrlText(rawUrl: string): Promise<UrlExtraction> {
 
   if (contentType.includes("application/pdf")) {
     const fileName = decodeURIComponent(url.pathname.split("/").pop() ?? "").replace(/\.pdf$/i, "");
-    return { text: await extractPdfText(body), pageTitle: fileName, finalUrl: url.href };
+    return { text: await extractPdfText(body), pageTitle: fileName, finalUrl: url.href, via: "cheerio" };
   }
   if (contentType.includes("text/html") || contentType.includes("application/xhtml+xml")) {
-    return { ...htmlToText(decode(body, contentType)), finalUrl: url.href };
+    return { ...htmlToText(decode(body, contentType)), finalUrl: url.href, via: "cheerio" };
   }
   if (contentType.startsWith("text/plain")) {
-    return { text: normalizeText(decode(body, contentType)), pageTitle: "", finalUrl: url.href };
+    return { text: normalizeText(decode(body, contentType)), pageTitle: "", finalUrl: url.href, via: "cheerio" };
   }
   throw new IngestError(
     415,

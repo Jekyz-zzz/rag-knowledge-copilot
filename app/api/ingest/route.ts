@@ -2,7 +2,17 @@ import { NextResponse } from "next/server";
 import { chunkText } from "@/lib/chunker";
 import { embed } from "@/lib/embedder";
 import { supabaseServer } from "@/lib/supabase";
-import { extractPdfText, extractUrlText, IngestError, MAX_PDF_BYTES, MAX_TEXT_CHARS } from "@/lib/extract";
+import {
+  BLOCKED_MESSAGE,
+  extractPdfText,
+  extractUrlText,
+  extractUrlViaJina,
+  IngestError,
+  looksBlocked,
+  MAX_PDF_BYTES,
+  MAX_TEXT_CHARS,
+  type UrlExtraction,
+} from "@/lib/extract";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -13,6 +23,8 @@ interface Source {
   title: string;
   text: string;
   sourceType: SourceType;
+  /** For URLs: which extractor produced the text. */
+  extractedWith?: "cheerio" | "jina";
 }
 
 /*
@@ -76,6 +88,7 @@ export async function POST(req: Request) {
       chunks: chunks.length,
       title: source.title,
       source_type: source.sourceType,
+      ...(source.extractedWith && { extracted_with: source.extractedWith }),
       chars: source.text.length,
     });
   } catch (error) {
@@ -110,14 +123,50 @@ async function fromJson(req: Request): Promise<Source> {
   }
   if (type === "url") {
     if (!content) throw new IngestError(400, "A URL is required.");
-    const page = await extractUrlText(content);
+    const page = await scrapeUrl(content);
     return {
       title: title || page.pageTitle || new URL(page.finalUrl).hostname,
       text: page.text,
       sourceType: "url",
+      extractedWith: page.via,
     };
   }
   throw new IngestError(400, `Unknown type "${String(type)}". Use "text" or "url", or send a PDF as multipart/form-data.`);
+}
+
+/* ── URL scraping: direct fetch + cheerio, Jina Reader as fallback ─── */
+
+// Below this, a direct fetch probably hit a JS-only page or a stub, so Jina (which renders) is tried.
+const MIN_SCRAPED_CHARS = 100;
+// Direct-fetch failures worth retrying through Jina: HTTP errors (403/503 from bot protection),
+// unreachable or timed-out hosts. Validation errors (bad URL, private network, 400) are never
+// retried, so internal URLs are not handed to a third-party service.
+const FALLBACK_STATUSES = new Set([422, 502, 504]);
+
+async function scrapeUrl(url: string): Promise<UrlExtraction> {
+  let direct: UrlExtraction | null = null;
+  let directError: IngestError | null = null;
+  try {
+    direct = await extractUrlText(url);
+    if (direct.text.length >= MIN_SCRAPED_CHARS && !looksBlocked(direct.text, direct.pageTitle)) return direct;
+  } catch (err) {
+    if (!(err instanceof IngestError) || !FALLBACK_STATUSES.has(err.status)) throw err;
+    directError = err;
+  }
+
+  try {
+    return await extractUrlViaJina(direct?.finalUrl ?? new URL(url.trim()).href);
+  } catch (err) {
+    // Jina also saw a block/CAPTCHA page: that is the most useful message for the user.
+    if (err instanceof IngestError && err.message === BLOCKED_MESSAGE) throw err;
+    if (direct) {
+      if (looksBlocked(direct.text, direct.pageTitle)) throw new IngestError(400, BLOCKED_MESSAGE);
+      // Short-but-real text (e.g. a one-paragraph page) beats nothing; empty text is reported by the caller.
+      return direct;
+    }
+    // Otherwise report the original failure (e.g. "HTTP 404"), which is clearer than Jina's.
+    throw directError ?? err;
+  }
 }
 
 async function fromFormData(req: Request): Promise<Source> {
