@@ -1,0 +1,79 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## Commands
+
+```bash
+npm run dev      # dev server on :3000
+npm run build    # production build; also the type check. Must stay green
+npm run start    # serve the production build
+```
+
+There is no test suite, lint config or lint script; `npm run build` is the verification gate. Verify behavior by running the app and hitting the API routes (curl) or driving the UI in a browser.
+
+Setup: copy `.env.example` to `.env.local` and fill in `GROQ_API_KEY`, `GEMINI_API_KEY`, `NEXT_PUBLIC_SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` and `ADMIN_SECRET`. `SUPABASE_SERVICE_ROLE_KEY` must be the secret key (`sb_secret_…`). The publishable key fails with "permission denied for table documents". Apply `supabase/schema.sql` once in the Supabase SQL editor; there are no migrations.
+
+## Architecture
+
+Next.js 14 App Router app with a single page (`app/page.tsx`) holding three Radix tabs: Chat, Ingest and Eval. All server logic lives in route handlers under `app/api/*` (Node runtime) and in `lib/`.
+
+**Providers.** Both LLM providers are called through the `openai` npm SDK with a custom `baseURL`; do not add vendor SDKs.
+- Groq `openai/gpt-oss-120b` answers chat questions and acts as the eval judge (`lib/llm.ts`).
+- Gemini `gemini-embedding-001` produces embeddings (`lib/embedder.ts`). It is requested with `dimensions: 768`, and a longer vector is sliced to 768.
+
+`EMBEDDING_DIM = 768` must match `vector(768)` in `supabase/schema.sql`, including the `match_chunks` signature.
+
+**Ingest (`POST /api/ingest`).**
+- Accepts JSON `{ type: "text" | "url", title, content }` or `multipart/form-data` with a PDF in the `file` field.
+- `lib/extract.ts` turns PDFs (`pdf-parse`) and web pages (`cheerio`) into text. It holds the SSRF guard (manual redirects, each hop re-checked against private/loopback IPs), the size caps and timeouts.
+- Expected failures throw `IngestError(status, message)`, which the route maps to that HTTP status.
+- The pipeline is `chunkText` (paragraph-aware, 1200 chars, 200 overlap), then the `documents` row, then parallel `embed()` calls, then the `chunks` insert. If any step after the document insert fails, the document row is deleted. `MAX_TEXT_CHARS` exists to keep the parallel embedding within Gemini rate limits.
+
+**Chat (`POST /api/chat`).**
+- Body is `{ question, history }`. `lib/history.ts` sanitizes the history: last 10 messages, max 4000 chars each, old citation numbers stripped.
+- The retrieval query is the previous user question plus the new question.
+- `retrieve()` calls the `match_chunks` RPC (top-5, similarity ≥ 0.3, ivfflat `probes = 100` set inside the SQL function).
+- `answerStream()` sends `[system, ...history, user: CONTEXT + QUESTION]`. If nothing was retrieved, it yields the exact refusal string `REFUSAL` without calling the LLM.
+- `HISTORY_RULE` is appended to the system prompt only when history is non-empty, so single-turn prompts (and the eval) are unchanged.
+
+**Chat response protocol (shared by server and client).**
+- The response is a `text/plain` stream: the answer tokens, then `SOURCES_DELIMITER` (`\n\n__SOURCES__\n\n`), then `JSON.stringify(sources)`.
+- `lib/sources.ts` `parseChatStream()` parses this on the client and hides a partially arrived delimiter while streaming.
+- When the stream finishes (or is aborted), the route inserts a row into `queries`. Aborted requests are still logged, with an `[ABORTED] ` prefix on `answer` and only the partial answer the client received.
+- Client disconnect is detected via `ReadableStream.cancel()` and `req.signal`. Leaving the `for await` loop closes the upstream Groq stream.
+
+**Chat UI (`components/Chat.tsx`).**
+- Each turn's status is one of `streaming`, `done`, `stopped` or `error`. `isStreaming` is derived from the turns, not stored separately.
+- An `AbortController` in a ref backs the Stop button. The component aborts the in-flight stream on unmount (Radix Tabs unmount inactive tabs).
+- Answers are rendered with `react-markdown` + `remark-gfm` inside Tailwind `prose`.
+- `linkCitations()` rewrites `[n]` and gpt-oss's `【n】` / `【n†L…】` into `#cite-n` links, which are rendered as clickable pills that highlight the Sources sidebar. It skips code spans and replaces U+202F narrow spaces.
+
+**Eval (`POST /api/eval`).** Runs every question in `scripts/eval-dataset.json` through retrieve and answer, then asks the Groq judge (JSON mode, temperature 0) for faithfulness and relevance scores between 0 and 1.
+
+**Documents (`/api/documents`).**
+- `GET` lists documents with their chunk count via `chunks(count)`. It needs `dynamic = "force-dynamic"`, because Next 14 caches GET handlers at build time.
+- `DELETE ?id=` requires `Authorization: <ADMIN_SECRET>` (or `Bearer …`), compared in constant time. It fails closed when `ADMIN_SECRET` is unset. Chunks are removed by `ON DELETE CASCADE`.
+
+## Gotchas
+
+- Clients (Supabase, Groq, Gemini) are created lazily inside functions. Next loads route modules during `next build` ("Collecting page data"), when env vars may be missing, so a module-level `createClient` breaks the build.
+- `pdf-parse` (pdfjs plus a native canvas binary) and `cheerio` (undici) must stay in `experimental.serverComponentsExternalPackages` in `next.config.js`; webpack cannot bundle them.
+- UI stack versions are pinned on purpose:
+  - Tailwind **v3** with `shadcn@2.3.0`, the last CLI that supports v3. Newer shadcn versions emit oklch/v4 CSS. Theme variables in `app/globals.css` are HSL channels consumed as `hsl(var(--x))`.
+  - `tailwind-merge` stays on v2.
+  - `lucide-react` v1 icon names are used (`LoaderCircle`, `CircleCheck`, `CircleAlert`).
+- The project is dark-only: `<html class="dark">`, zinc surfaces and indigo accents.
+
+## Conventions
+
+- No `console.log` and no `any`. Server errors are logged with `console.error("DETAIL ERROR <AREA>:", err)` in the route's catch, so 500s are always visible in the terminal.
+- Don't change the grounding prompt or the exact refusal string casually. The eval and the UI depend on them.
+- `README.md` documents features, architecture and limitations. Update it when behavior changes.
+
+## Project Specific Rules (DO NOT FORGET)
+
+1. **AI Providers:** This project strictly uses **Groq** (for Chat & LLM Judge) and **Google Gemini** (for Embeddings). NEVER suggest or use OpenAI APIs (no `OPENAI_API_KEY`, no `gpt-4o`).
+2. **Database:** Supabase pgvector. The embedding dimension is **3072** (do not change to 1536).
+3. **Supabase Permissions:** If you encounter a `permission denied for table` error, remember that since late 2026, Supabase requires explicit `GRANT` commands for `service_role`. Do not just rely on RLS.
+4. **Ingestion Limits:** There is a strict 60,000 character limit per ingest to prevent Vercel Serverless Timeout and Gemini Rate Limits. Do not remove this guardrail.
