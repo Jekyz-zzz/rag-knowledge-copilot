@@ -16,13 +16,16 @@ import remarkGfm from "remark-gfm";
 import {
   ArrowUp,
   BookOpen,
+  Check,
   Brain,
   CircleAlert,
   Code,
+  Copy,
   Layers,
   LoaderCircle,
   RotateCcw,
   Sparkles,
+  Square,
   type LucideIcon,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -45,7 +48,8 @@ interface Turn {
   id: number;
   question: string;
   raw: string;
-  status: "streaming" | "done" | "error";
+  // "stopped" = aborted by the user (isAborted); the partial answer is kept.
+  status: "streaming" | "done" | "stopped" | "error";
   error?: string;
 }
 
@@ -60,8 +64,13 @@ export default function Chat() {
   const endRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const prevTurnCount = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
 
-  const busy = turns.some((t) => t.status === "streaming");
+  // Leaving the Chat tab unmounts this component: stop any in-flight stream with it.
+  useEffect(() => () => abortRef.current?.abort(), []);
+
+  // Derived, not stored, so it can never disagree with the turns themselves.
+  const isStreaming = turns.some((t) => t.status === "streaming");
   const activeTurn = turns.find((t) => t.id === activeId) ?? null;
   const activeSources = activeTurn ? parseChatStream(activeTurn.raw).sources : null;
 
@@ -81,12 +90,13 @@ export default function Chat() {
 
   async function ask(text: string) {
     const question = text.trim();
-    if (!question || busy) return;
+    if (!question || isStreaming) return;
 
-    // Snapshot of the conversation before this question: completed turns only (failed ones are skipped),
+    // Snapshot of the conversation before this question: finished or stopped turns with some answer text
+    // (failed ones are skipped),
     // with the answer text stripped of the sources trailer.
     const history: ChatMessage[] = turns
-      .filter((t) => t.status === "done")
+      .filter((t) => (t.status === "done" || t.status === "stopped") && parseChatStream(t.raw).answer.trim() !== "")
       .flatMap((t): ChatMessage[] => [
         { role: "user", content: t.question },
         { role: "assistant", content: parseChatStream(t.raw).answer },
@@ -103,11 +113,15 @@ export default function Chat() {
     setInput("");
     requestAnimationFrame(resizeInput);
 
+    const controller = new AbortController();
+    abortRef.current = controller;
+
     try {
       const res = await fetch("/api/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ question, history }),
+        signal: controller.signal,
       });
       if (!res.ok || !res.body) {
         const data = (await res.json().catch(() => ({}))) as { error?: string };
@@ -125,13 +139,24 @@ export default function Chat() {
       const tail = decoder.decode();
       update((t) => ({ raw: t.raw + tail, status: "done" }));
     } catch (err) {
-      update(() => ({ status: "error", error: err instanceof Error ? err.message : "Something went wrong" }));
+      if (controller.signal.aborted) {
+        // Stopped by the user: keep whatever streamed in so far, no error banner.
+        update(() => ({ status: "stopped" }));
+      } else {
+        update(() => ({ status: "error", error: err instanceof Error ? err.message : "Something went wrong" }));
+      }
+    } finally {
+      if (abortRef.current === controller) abortRef.current = null;
     }
+  }
+
+  function stop() {
+    abortRef.current?.abort();
   }
 
   // Clears the thread, which also clears the history sent with the next question.
   function newChat() {
-    if (busy) return;
+    if (isStreaming) return;
     setTurns([]);
     setActiveId(null);
     setHighlight(null);
@@ -228,18 +253,34 @@ export default function Chat() {
                 placeholder="Ask anything about your documents…"
                 className="max-h-[200px] min-h-[60px] resize-none border-0 bg-transparent py-[18px] pl-5 pr-16 text-[15px] leading-6 text-zinc-100 shadow-none placeholder:text-zinc-500 focus-visible:ring-0 md:text-[15px]"
               />
-              <Button
-                type="submit"
-                size="icon"
-                aria-label="Ask"
-                disabled={busy || !input.trim()}
-                className={cn(
-                  "absolute bottom-3 right-3 h-9 w-9 rounded-xl bg-indigo-500 text-white shadow-lg shadow-indigo-500/25 transition hover:bg-indigo-400",
-                  "disabled:bg-zinc-800 disabled:text-zinc-500 disabled:opacity-100 disabled:shadow-none"
-                )}
-              >
-                {busy ? <LoaderCircle className="animate-spin" /> : <ArrowUp />}
-              </Button>
+              {isStreaming ? (
+                <Button
+                  key="stop"
+                  type="button"
+                  size="icon"
+                  onClick={stop}
+                  aria-label="Stop generating"
+                  title="Stop generating"
+                  className="absolute bottom-3 right-3 h-9 w-9 rounded-xl bg-zinc-100 text-zinc-900 shadow-lg shadow-black/30 transition hover:bg-white"
+                >
+                  <Square className="h-3.5 w-3.5 fill-current" />
+                </Button>
+              ) : (
+                <Button
+                  key="send"
+                  type="submit"
+                  size="icon"
+                  aria-label="Send"
+                  title="Send"
+                  disabled={!input.trim()}
+                  className={cn(
+                    "absolute bottom-3 right-3 h-9 w-9 rounded-xl bg-indigo-500 text-white shadow-lg shadow-indigo-500/25 transition hover:bg-indigo-400",
+                    "disabled:bg-zinc-800 disabled:text-zinc-500 disabled:opacity-100 disabled:shadow-none"
+                  )}
+                >
+                  <ArrowUp />
+                </Button>
+              )}
             </div>
           </form>
           <div className="flex items-center justify-center gap-2 pt-2 text-[11px] text-zinc-600">
@@ -254,7 +295,7 @@ export default function Chat() {
                 <button
                   type="button"
                   onClick={newChat}
-                  disabled={busy}
+                  disabled={isStreaming}
                   className="inline-flex items-center gap-1 rounded text-zinc-500 transition-colors hover:text-zinc-200 disabled:pointer-events-none disabled:opacity-50"
                 >
                   <RotateCcw className="h-3 w-3" />
@@ -347,6 +388,8 @@ function TurnView({
 }) {
   const { answer, sources } = parseChatStream(turn.raw);
   const streaming = turn.status === "streaming";
+  const stopped = turn.status === "stopped";
+  const hasSources = sources !== null && sources.length > 0;
 
   return (
     <div className="space-y-5">
@@ -400,6 +443,8 @@ function TurnView({
                 </ReactMarkdown>
               </CitationContext.Provider>
             </motion.div>
+          ) : stopped ? (
+            <p className="pt-0.5 text-sm italic text-zinc-500">Stopped before an answer was generated.</p>
           ) : (
             <p className="flex items-center gap-2 pt-0.5 text-sm text-zinc-500">
               <LoaderCircle className="h-4 w-4 animate-spin text-indigo-400" />
@@ -407,26 +452,98 @@ function TurnView({
             </p>
           )}
 
-          {sources !== null && sources.length > 0 && (
-            <motion.button
-              type="button"
-              onClick={onSelect}
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              className={cn(
-                "mt-3 inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs transition-colors",
-                active
-                  ? "border-indigo-500/30 bg-indigo-500/10 text-indigo-300"
-                  : "border-zinc-800 text-zinc-500 hover:border-zinc-700 hover:text-zinc-200"
-              )}
+          {/* Action row: appears once the answer has stopped changing. */}
+          {!streaming && turn.status !== "error" && (answer || hasSources) && (
+            <motion.div
+              initial={{ opacity: 0, y: 2 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.25 }}
+              className="mt-3 flex flex-wrap items-center gap-1.5"
             >
-              <BookOpen className="h-3 w-3" />
-              {active ? "Showing" : "Show"} {sources.length} source{sources.length > 1 ? "s" : ""}
-            </motion.button>
+              {hasSources && (
+                <button
+                  type="button"
+                  onClick={onSelect}
+                  className={cn(
+                    "inline-flex h-7 items-center gap-1.5 rounded-md border px-2 text-xs transition-colors",
+                    active
+                      ? "border-indigo-500/30 bg-indigo-500/10 text-indigo-300"
+                      : "border-zinc-800 text-zinc-500 hover:border-zinc-700 hover:text-zinc-200"
+                  )}
+                >
+                  <BookOpen className="h-3 w-3" />
+                  {active ? "Showing" : "Show"} {sources.length} source{sources.length > 1 ? "s" : ""}
+                </button>
+              )}
+              {answer && <CopyButton text={answer} />}
+              {stopped && answer && (
+                <span className="inline-flex items-center gap-1 pl-1 text-xs text-zinc-500">
+                  <Square className="h-2.5 w-2.5 fill-current" /> Stopped
+                </span>
+              )}
+            </motion.div>
           )}
         </div>
       </motion.div>
     </div>
+  );
+}
+
+/* ── Copy answer ───────────────────────────────────────────────────── */
+
+// Copies the answer as Markdown, with gpt-oss "【n†…】" citations normalized to "[n]".
+function CopyButton({ text }: { text: string }) {
+  const [state, setState] = useState<"idle" | "copied" | "failed">("idle");
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => () => {
+    if (timer.current) clearTimeout(timer.current);
+  }, []);
+
+  async function copy() {
+    const plain = text.replace(/【(\d+)[^】]*】/g, "[$1]").replace(/ /g, " ").trim();
+    try {
+      await navigator.clipboard.writeText(plain);
+      setState("copied");
+    } catch {
+      setState("failed"); // e.g. clipboard permission denied or insecure (non-https) origin
+    }
+    if (timer.current) clearTimeout(timer.current);
+    timer.current = setTimeout(() => setState("idle"), 2000);
+  }
+
+  const copied = state === "copied";
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      size="sm"
+      onClick={copy}
+      aria-label={copied ? "Copied" : "Copy answer"}
+      title="Copy answer"
+      className={cn(
+        "h-7 gap-1.5 rounded-md px-2 text-xs font-normal transition-all duration-200",
+        copied
+          ? "bg-emerald-500/10 text-emerald-400 hover:bg-emerald-500/15 hover:text-emerald-300"
+          : state === "failed"
+            ? "text-red-400 hover:bg-red-500/10 hover:text-red-300"
+            : "text-zinc-500 hover:bg-zinc-800/80 hover:text-zinc-100"
+      )}
+    >
+      <AnimatePresence mode="wait" initial={false}>
+        <motion.span
+          key={copied ? "check" : "copy"}
+          initial={{ opacity: 0, scale: 0.6 }}
+          animate={{ opacity: 1, scale: 1 }}
+          exit={{ opacity: 0, scale: 0.6 }}
+          transition={{ duration: 0.15 }}
+          className="inline-flex"
+        >
+          {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+        </motion.span>
+      </AnimatePresence>
+      {copied ? "Copied!" : state === "failed" ? "Couldn’t copy" : "Copy"}
+    </Button>
   );
 }
 
