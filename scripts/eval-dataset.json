@@ -1,0 +1,7 @@
+[
+  { "question": "What is the candidate's primary programming language?" },
+  { "question": "Which companies has the candidate worked at?" },
+  { "question": "What ML frameworks does the candidate use?" },
+  { "question": "Summarize experience with LLMs." },
+  { "question": "What is the educational background?" }
+]
