@@ -5,7 +5,8 @@ A retrieval-augmented generation (RAG) app that answers questions **only** from 
 ## Key Features
 
 - **Multi-format ingest (Text, PDF, URL)**: paste text, upload a PDF (text is extracted with `pdf-parse`), or enter a web page URL (fetched and cleaned with `cheerio`: scripts, styles and navigation are removed, and only the main content is kept). All three go through the same chunk → embed → store pipeline. Broken input gets a clear error instead of a crash, for example a 404 page or a corrupt, scanned or password-protected PDF. URL fetching rejects localhost and private-network addresses (SSRF protection) and has timeouts and size limits.
-- **Streaming chat**: answers arrive token by token from Groq via a `ReadableStream`, so the first words show up quickly.
+- **Streaming chat**: answers arrive token by token from Groq via a `ReadableStream`, so the first words show up quickly. They render as Markdown (bold, lists, tables, code) with `react-markdown`.
+- **Multi-turn conversation**: the last 5 question/answer pairs are sent with each request and placed before the latest question in the LLM `messages`, so follow-ups like *"what about his education?"* work. Retrieval for a follow-up also uses the previous question. Old citation numbers are stripped from the history, and the grounding rule still applies: history only helps the model work out what the question refers to, and every fact must come from the newly retrieved context. **New chat** starts over.
 - **Inline citations + Sources panel**: retrieved chunks are numbered `[1]…[k]` in the prompt, and the model cites them inline. After the answer finishes streaming, the same chunks appear in a Sources panel with their similarity scores, so every statement can be traced back to its source text.
 - **Anti-hallucination refusal**: a strict grounding prompt (temperature 0.2) answers only from the retrieved context. If the answer isn't there, the app returns exactly *"I don't have enough information in the provided documents."* When no chunk clears the similarity threshold, it returns that refusal without calling the LLM at all.
 - **Eval dashboard**: one click runs the eval dataset through the full pipeline and scores each answer with an LLM judge for **faithfulness** and **relevance**. It shows averages plus a per-question table with retrieval counts.
@@ -38,11 +39,11 @@ A retrieval-augmented generation (RAG) app that answers questions **only** from 
   QUERY  (POST /api/chat)
 
   ┌────────────────────────────┐
-  │ 5. Retrieve                │   Embed question, match_chunks(): top-5, sim ≥ 0.3
+  │ 5. Retrieve                │   Embed question (+ previous one), match_chunks(): top-5, sim ≥ 0.3
   └─────────────┬──────────────┘
                 ▼
   ┌────────────────────────────┐
-  │ 6. Groq LLM                │   openai/gpt-oss-120b, grounded prompt, cites [n]
+  │ 6. Groq LLM                │   openai/gpt-oss-120b, chat history + grounded prompt, cites [n]
   └─────────────┬──────────────┘
                 ▼
   ┌────────────────────────────┐
@@ -119,7 +120,7 @@ npm run dev
 Open [http://localhost:3000](http://localhost:3000), then:
 
 1. **Ingest**: pick **Text** (title + pasted content), **PDF** (upload a file, up to 4 MB) or **URL** (a public web page), then click **Ingest**. You'll see `Ingested N chunks`.
-2. **Chat**: ask a question. The answer streams in with citations like `[1]`. Ask something that isn't in the document to see the refusal.
+2. **Chat**: ask a question. The answer streams in with citations like `[1]`. Ask a follow-up (e.g. *"what about the population?"*) and the conversation is taken into account. Ask something that isn't in the document to see the refusal. Click **New chat** to clear the history.
 3. **Eval**: put your own questions in `scripts/eval-dataset.json`, then click **Run evaluation**.
 
 ## Evaluation Results
@@ -150,7 +151,7 @@ Open [http://localhost:3000](http://localhost:3000), then:
 app/
   page.tsx                 Tab shell: Chat | Ingest | Eval
   api/ingest/route.ts      Text / PDF / URL → chunk → embed → store
-  api/chat/route.ts        Retrieve → stream grounded answer → log query
+  api/chat/route.ts        History + retrieve → stream grounded answer → log query
   api/eval/route.ts        Run eval dataset + LLM-as-judge scoring
   api/documents/route.ts   List documents (GET) / delete one (DELETE ?id=, admin password)
 components/                Chat, Upload, EvalDashboard (client components)
@@ -160,6 +161,7 @@ lib/
   extract.ts               PDF (pdf-parse) + web page (cheerio) text extraction, SSRF guard
   retriever.ts             Question embedding + match_chunks RPC
   llm.ts                   Groq client, grounding prompt, streaming generator
+  history.ts               Chat history type + validation (last 10 messages, citations stripped)
   supabase.ts              Server-only Supabase client (service role)
 supabase/schema.sql        Tables, ivfflat index, match_chunks()
 scripts/eval-dataset.json  Evaluation questions
@@ -172,5 +174,5 @@ scripts/eval-dataset.json  Evaluation questions
 - **Reranking**: top-k comes from cosine similarity alone. A cross-encoder reranker would improve precision on larger corpora.
 - **Judge bias**: the judge and the generator are the same model, which can inflate scores. A different or stronger judge, plus a few human-labeled answers, would make the metrics more trustworthy.
 - **Basic auth only**: deleting is protected by one shared admin password with no rate limiting, and the rest of the app (chat, ingest, document list) is open. Real user accounts would be the next step before a public deployment.
-- **Single-turn**: no conversation memory yet. Each question is answered independently.
+- **Conversation memory is client-side**: history lives in the browser and is lost on refresh, and only the last 5 exchanges are sent. For follow-ups, retrieval simply adds the previous question to the search query. An LLM "condense question" step would handle topic changes better.
 - **Scanned PDFs**: PDFs without a text layer (scanned images) are rejected. OCR, for example with Tesseract, would make them searchable. Pages that render their content with JavaScript only also come back mostly empty, because the scraper does not run a browser.
