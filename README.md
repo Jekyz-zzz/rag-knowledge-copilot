@@ -4,6 +4,7 @@ A retrieval-augmented generation (RAG) app that answers questions **only** from 
 
 ## Key Features
 
+- **Multi-format ingest (Text, PDF, URL)**: paste text, upload a PDF (text is extracted with `pdf-parse`), or enter a web page URL (fetched and cleaned with `cheerio`: scripts, styles and navigation are removed, and only the main content is kept). All three go through the same chunk → embed → store pipeline. Broken input gets a clear error instead of a crash, for example a 404 page or a corrupt, scanned or password-protected PDF. URL fetching rejects localhost and private-network addresses (SSRF protection) and has timeouts and size limits.
 - **Streaming chat**: answers arrive token by token from Groq via a `ReadableStream`, so the first words show up quickly.
 - **Inline citations + Sources panel**: retrieved chunks are numbered `[1]…[k]` in the prompt, and the model cites them inline. After the answer finishes streaming, the same chunks appear in a Sources panel with their similarity scores, so every statement can be traced back to its source text.
 - **Anti-hallucination refusal**: a strict grounding prompt (temperature 0.2) answers only from the retrieved context. If the answer isn't there, the app returns exactly *"I don't have enough information in the provided documents."* When no chunk clears the similarity threshold, it returns that refusal without calling the LLM at all.
@@ -17,7 +18,7 @@ A retrieval-augmented generation (RAG) app that answers questions **only** from 
   INGESTION  (POST /api/ingest)
 
   ┌────────────────────────────┐
-  │ 1. Upload                  │   Paste text + title in the Ingest tab
+  │ 1. Upload + Extract        │   Text, PDF (pdf-parse) or URL (cheerio)
   └─────────────┬──────────────┘
                 ▼
   ┌────────────────────────────┐
@@ -59,6 +60,7 @@ The **Eval** tab (`POST /api/eval`) reuses steps 5–6 for each question in `scr
 | UI | React 18, Tailwind CSS, shadcn/ui (Radix), Framer Motion, dark theme by default |
 | Vector database | Supabase Postgres + `pgvector` (ivfflat index, cosine distance) |
 | Embeddings | Google Gemini `gemini-embedding-001`, 768 dimensions |
+| Document parsing | `pdf-parse` (PDF text), `cheerio` (web pages) |
 | LLM & judge | Groq `openai/gpt-oss-120b` (JSON mode for the judge) |
 | SDK | `openai` npm package, pointed at the Groq and Gemini OpenAI-compatible endpoints (no vendor-specific SDKs) |
 | Deployment target | Vercel |
@@ -116,7 +118,7 @@ npm run dev
 
 Open [http://localhost:3000](http://localhost:3000), then:
 
-1. **Ingest**: enter a title, paste a document (e.g. a CV), and click **Ingest**. You'll see `Ingested N chunks`.
+1. **Ingest**: pick **Text** (title + pasted content), **PDF** (upload a file, up to 4 MB) or **URL** (a public web page), then click **Ingest**. You'll see `Ingested N chunks`.
 2. **Chat**: ask a question. The answer streams in with citations like `[1]`. Ask something that isn't in the document to see the refusal.
 3. **Eval**: put your own questions in `scripts/eval-dataset.json`, then click **Run evaluation**.
 
@@ -147,7 +149,7 @@ Open [http://localhost:3000](http://localhost:3000), then:
 ```
 app/
   page.tsx                 Tab shell: Chat | Ingest | Eval
-  api/ingest/route.ts      Chunk → embed → store
+  api/ingest/route.ts      Text / PDF / URL → chunk → embed → store
   api/chat/route.ts        Retrieve → stream grounded answer → log query
   api/eval/route.ts        Run eval dataset + LLM-as-judge scoring
   api/documents/route.ts   List documents (GET) / delete one (DELETE ?id=, admin password)
@@ -155,6 +157,7 @@ components/                Chat, Upload, EvalDashboard (client components)
 lib/
   chunker.ts               Paragraph-aware chunking with overlap
   embedder.ts              Gemini embeddings (OpenAI-compatible endpoint)
+  extract.ts               PDF (pdf-parse) + web page (cheerio) text extraction, SSRF guard
   retriever.ts             Question embedding + match_chunks RPC
   llm.ts                   Groq client, grounding prompt, streaming generator
   supabase.ts              Server-only Supabase client (service role)
@@ -170,3 +173,4 @@ scripts/eval-dataset.json  Evaluation questions
 - **Judge bias**: the judge and the generator are the same model, which can inflate scores. A different or stronger judge, plus a few human-labeled answers, would make the metrics more trustworthy.
 - **Basic auth only**: deleting is protected by one shared admin password with no rate limiting, and the rest of the app (chat, ingest, document list) is open. Real user accounts would be the next step before a public deployment.
 - **Single-turn**: no conversation memory yet. Each question is answered independently.
+- **Scanned PDFs**: PDFs without a text layer (scanned images) are rejected. OCR, for example with Tesseract, would make them searchable. Pages that render their content with JavaScript only also come back mostly empty, because the scraper does not run a browser.
