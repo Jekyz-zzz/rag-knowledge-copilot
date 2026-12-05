@@ -20,7 +20,8 @@ interface EvalResponse {
   results: EvalResult[];
 }
 
-const fmt = (n: number) => n.toFixed(2);
+// 3 decimals: with 2, an average like 0.996 would display as a misleading "1.00".
+const fmt = (n: number) => n.toFixed(3);
 
 function scoreColor(n: number): string {
   if (n >= 0.8) return "text-emerald-400";
