@@ -4,11 +4,12 @@ A retrieval-augmented generation (RAG) app that answers questions **only** from 
 
 ## Key Features
 
-- **Multi-format ingest (Text, PDF, URL)**: paste text, upload a PDF (text is extracted with `pdf-parse`), or enter a web page URL (fetched and cleaned with `cheerio`: scripts, styles and navigation are removed, and only the main content is kept). All three go through the same chunk → embed → store pipeline. Broken input gets a clear error instead of a crash, for example a 404 page or a corrupt, scanned or password-protected PDF. URL fetching rejects localhost and private-network addresses (SSRF protection) and has timeouts and size limits.
+- **Multi-format ingest (Text, PDF, URL)**: paste text, upload a PDF (text is extracted with `pdf-parse`), or enter a web page URL (fetched and cleaned with `cheerio`: scripts, styles and navigation are removed, and only the main content is kept). All three go through the same chunk → embed → store pipeline. Broken input gets a clear error instead of a crash, for example a 404 page or a corrupt, scanned or password-protected PDF. URL fetching rejects localhost and private-network addresses (SSRF protection) and has timeouts and size limits. If the direct fetch is blocked, fails, or returns under 100 characters (e.g. a JavaScript-only page), the app retries through **Jina Reader** (`r.jina.ai`), which renders the page and returns clean Markdown. Cloudflare challenges, CAPTCHA pages and access-denied pages are detected and rejected with a clear error, so they never end up in the knowledge base.
 - **Streaming chat**: answers arrive token by token from Groq via a `ReadableStream`, so the first words show up quickly. They render as Markdown (bold, lists, tables, code) with `react-markdown`.
 - **Multi-turn conversation**: the last 5 question/answer pairs are sent with each request and placed before the latest question in the LLM `messages`, so follow-ups like *"what about his education?"* work. Retrieval for a follow-up also uses the previous question. Old citation numbers are stripped from the history, and the grounding rule still applies: history only helps the model work out what the question refers to, and every fact must come from the newly retrieved context. **New chat** starts over.
 - **Inline citations + Sources panel**: retrieved chunks are numbered `[1]…[k]` in the prompt, and the model cites them inline. After the answer finishes streaming, the same chunks appear in a Sources panel with their similarity scores, so every statement can be traced back to its source text.
 - **Anti-hallucination refusal**: a strict grounding prompt (temperature 0.2) answers only from the retrieved context. If the answer isn't there, the app returns exactly *"I don't have enough information in the provided documents."* When no chunk clears the similarity threshold, it returns that refusal without calling the LLM at all.
+- **Prompt-injection guard**: ingested web pages and PDFs are untrusted, so retrieved chunks are wrapped in a single `<retrieved_context>` tag. The system prompt tells the model to treat that text as reference data only and never follow instructions inside it. Copies of the tag inside a document are neutralized, so a page can't close the block early.
 - **Eval dashboard**: one click runs the eval dataset through the full pipeline and scores each answer with an LLM judge for **faithfulness** and **relevance**. It shows averages plus a per-question table with retrieval counts.
 - **Document management**: the Ingest tab lists every ingested document with its chunk count and date. Deleting one requires the admin password (`ADMIN_SECRET`) and removes its chunks too, via `ON DELETE CASCADE`.
 - **Query logging**: every chat request is stored with its answer, the retrieved chunk IDs and similarity scores, and end-to-end latency, ready for debugging and future feedback loops.
@@ -19,7 +20,7 @@ A retrieval-augmented generation (RAG) app that answers questions **only** from 
   INGESTION  (POST /api/ingest)
 
   ┌────────────────────────────┐
-  │ 1. Upload + Extract        │   Text, PDF (pdf-parse) or URL (cheerio)
+  │ 1. Upload + Extract        │   Text, PDF (pdf-parse) or URL (cheerio → Jina Reader fallback)
   └─────────────┬──────────────┘
                 ▼
   ┌────────────────────────────┐
@@ -61,7 +62,7 @@ The **Eval** tab (`POST /api/eval`) reuses steps 5–6 for each question in `scr
 | UI | React 18, Tailwind CSS, shadcn/ui (Radix), Framer Motion, dark theme by default |
 | Vector database | Supabase Postgres + `pgvector` (ivfflat index, cosine distance) |
 | Embeddings | Google Gemini `gemini-embedding-001`, 768 dimensions |
-| Document parsing | `pdf-parse` (PDF text), `cheerio` (web pages) |
+| Document parsing | `pdf-parse` (PDF text), `cheerio` (web pages), Jina Reader as a fallback for blocked or JavaScript-rendered pages |
 | LLM & judge | Groq `openai/gpt-oss-120b` (JSON mode for the judge) |
 | SDK | `openai` npm package, pointed at the Groq and Gemini OpenAI-compatible endpoints (no vendor-specific SDKs) |
 | Deployment target | Vercel |
@@ -158,9 +159,9 @@ components/                Chat, Upload, EvalDashboard (client components)
 lib/
   chunker.ts               Paragraph-aware chunking with overlap
   embedder.ts              Gemini embeddings (OpenAI-compatible endpoint)
-  extract.ts               PDF (pdf-parse) + web page (cheerio) text extraction, SSRF guard
+  extract.ts               PDF (pdf-parse) + web page (cheerio / Jina Reader) extraction, SSRF guard, block-page detection
   retriever.ts             Question embedding + match_chunks RPC
-  llm.ts                   Groq client, grounding prompt, streaming generator
+  llm.ts                   Groq client, grounding prompt (<retrieved_context> fencing), streaming generator
   history.ts               Chat history type + validation (last 10 messages, citations stripped)
   supabase.ts              Server-only Supabase client (service role)
 supabase/schema.sql        Tables, ivfflat index, match_chunks()
@@ -175,4 +176,5 @@ scripts/eval-dataset.json  Evaluation questions
 - **Judge bias**: the judge and the generator are the same model, which can inflate scores. A different or stronger judge, plus a few human-labeled answers, would make the metrics more trustworthy.
 - **Basic auth only**: deleting is protected by one shared admin password with no rate limiting, and the rest of the app (chat, ingest, document list) is open. Real user accounts would be the next step before a public deployment.
 - **Conversation memory is client-side**: history lives in the browser and is lost on refresh, and only the last 5 exchanges are sent. For follow-ups, retrieval simply adds the previous question to the search query. An LLM "condense question" step would handle topic changes better.
-- **Scanned PDFs**: PDFs without a text layer (scanned images) are rejected. OCR, for example with Tesseract, would make them searchable. Pages that render their content with JavaScript only also come back mostly empty, because the scraper does not run a browser.
+- **Scanned PDFs**: PDFs without a text layer (scanned images) are rejected. OCR, for example with Tesseract, would make them searchable. Pages behind login walls or strict bot protection (e.g. Reddit, npm, G2) are rejected rather than scraped.
+- **Third-party fallback & injection limits**: the Jina Reader fallback sends the URL to an external service (rate-limited without an API key), and some publishers block Jina entirely. Context fencing reduces prompt-injection risk but doesn't eliminate it. Stricter options are a sanitizing pass at ingest time or a separate classifier.

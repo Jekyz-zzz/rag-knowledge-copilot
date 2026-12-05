@@ -27,6 +27,7 @@ Next.js 14 App Router app with a single page (`app/page.tsx`) holding three Radi
 **Ingest (`POST /api/ingest`).**
 - Accepts JSON `{ type: "text" | "url", title, content }` or `multipart/form-data` with a PDF in the `file` field.
 - `lib/extract.ts` turns PDFs (`pdf-parse`) and web pages (`cheerio`) into text. It holds the SSRF guard (manual redirects, each hop re-checked against private/loopback IPs), the size caps and timeouts.
+- For URLs, `route.ts` `scrapeUrl()` falls back to Jina Reader (`extractUrlViaJina`) when cheerio fails with 422/502/504 or returns under 100 chars. 400 validation errors (including private hosts) are never retried, so internal URLs never reach Jina. `looksBlocked()` and Jina's warning header and HTTP 451 turn Cloudflare/CAPTCHA pages into a 400 with `BLOCKED_MESSAGE`.
 - Expected failures throw `IngestError(status, message)`, which the route maps to that HTTP status.
 - The pipeline is `chunkText` (paragraph-aware, 1200 chars, 200 overlap), then the `documents` row, then parallel `embed()` calls, then the `chunks` insert. If any step after the document insert fails, the document row is deleted. `MAX_TEXT_CHARS` exists to keep the parallel embedding within Gemini rate limits.
 
@@ -36,6 +37,7 @@ Next.js 14 App Router app with a single page (`app/page.tsx`) holding three Radi
 - `retrieve()` calls the `match_chunks` RPC (top-5, similarity ≥ 0.3, ivfflat `probes = 100` set inside the SQL function).
 - `answerStream()` sends `[system, ...history, user: CONTEXT + QUESTION]`. If nothing was retrieved, it yields the exact refusal string `REFUSAL` without calling the LLM.
 - `HISTORY_RULE` is appended to the system prompt only when history is non-empty, so single-turn prompts (and the eval) are unchanged.
+- Retrieved chunks reach the model inside one `<retrieved_context>` tag (`wrapContexts`), and the system prompt forbids following instructions inside it (prompt-injection guard). `formatContexts()` itself is unwrapped because the eval judge uses it.
 
 **Chat response protocol (shared by server and client).**
 - The response is a `text/plain` stream: the answer tokens, then `SOURCES_DELIMITER` (`\n\n__SOURCES__\n\n`), then `JSON.stringify(sources)`.
