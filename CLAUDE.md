@@ -16,10 +16,10 @@ Setup: copy `.env.example` to `.env.local` and fill in `GROQ_API_KEY`, `GEMINI_A
 
 ## Architecture
 
-Next.js 14 App Router app with a single page (`app/page.tsx`) holding three Radix tabs: Chat, Ingest and Eval. All server logic lives in route handlers under `app/api/*` (Node runtime) and in `lib/`.
+Next.js 14 App Router app with a single page (`app/page.tsx`) holding four Radix tabs: Chat, Quiz, Ingest and Eval. All server logic lives in route handlers under `app/api/*` (Node runtime) and in `lib/`.
 
 **Providers.** Both LLM providers are called through the `openai` npm SDK with a custom `baseURL`; do not add vendor SDKs.
-- Groq `openai/gpt-oss-120b` answers chat questions and acts as the eval judge (`lib/llm.ts`).
+- Groq `openai/gpt-oss-120b` answers chat questions, generates quizzes and acts as the eval judge (`lib/llm.ts`).
 - Gemini `gemini-embedding-001` produces embeddings (`lib/embedder.ts`). It is requested with `dimensions: 768`, and a longer vector is sliced to 768.
 
 `EMBEDDING_DIM = 768` must match `vector(768)` in `supabase/schema.sql`, including the `match_chunks` signature.
@@ -50,6 +50,12 @@ Next.js 14 App Router app with a single page (`app/page.tsx`) holding three Radi
 - An `AbortController` in a ref backs the Stop button. The component aborts the in-flight stream on unmount (Radix Tabs unmount inactive tabs).
 - Answers are rendered with `react-markdown` + `remark-gfm` inside Tailwind `prose`.
 - `linkCitations()` rewrites `[n]` and gpt-oss's `【n】` / `【n†L…】` into `#cite-n` links, which are rendered as clickable pills that highlight the Sources sidebar. It skips code spans and replaces U+202F narrow spaces.
+
+**Quiz (`POST /api/quiz`).**
+- Body is `{ topic }` (max `MAX_TOPIC_CHARS` = 300). It runs `retrieve(topic)`, then `generateQuiz()` in `lib/llm.ts`: Groq in JSON mode, `QUIZ_PROMPT` plus the same `<retrieved_context>` fence as chat.
+- `lib/quiz.ts` holds the types and `parseQuiz()` (3 questions, 4 distinct options, valid `correct_answer_index`). It is shared with `components/Quiz.tsx`, so keep it free of server-only imports.
+- Invalid JSON (including Groq's `json_validate_failed`) is retried once, then returns 502. No retrieved chunks, or the model returning `{"questions": []}` because the context doesn't cover the topic, returns 422. A Groq 429 returns 429 with a short message instead of Groq's raw text.
+- The route shuffles the options so the answer is not always the first one.
 
 **Eval (`POST /api/eval`).** Runs every question in `scripts/eval-dataset.json` through retrieve and answer, then asks the Groq judge (JSON mode, temperature 0) for faithfulness and relevance scores between 0 and 1.
 
