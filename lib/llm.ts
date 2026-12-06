@@ -5,6 +5,7 @@ import { getGemini } from "./embedder";
 import {
   parseModelJson,
   parseQuestion,
+  isVagueTopicVerdict,
   questionItems,
   questionKey,
   type QuizQuestion,
@@ -182,10 +183,12 @@ function batchPrompt(type: QuizType, startIndex: number, count: number, tfTarget
     type === "tf"
       ? `\n- Truth values, in order: ${tfTargets.map((t, i) => `statement ${i + 1} must be ${t ? "TRUE" : "FALSE"}`).join(", ")} according to the CONTEXT.`
       : "";
-  return `You are a teacher. Based on the provided context, generate exactly ${count} ${f.label} questions: questions ${startIndex + 1} to ${startIndex + count} of a quiz. Make them different from the previous questions and from each other. Return the output STRICTLY as a JSON object with this schema: {"questions": [${f.schema}, ...]}. Do not include any markdown formatting or text outside the JSON.
+  return `You are a strict quiz generator. Generate questions ONLY about the TOPIC, and ONLY from the provided CONTEXT: exactly ${count} ${f.label} questions, questions ${startIndex + 1} to ${startIndex + count} of a quiz. Make them different from the previous questions and from each other. Return the output STRICTLY as a JSON object with this schema: {"questions": [${f.schema}, ...]}. Do not include any markdown formatting or text outside the JSON.
 
 Rules:
+- First judge the TOPIC. If it is too vague or meaningless to quiz on (a single letter, random characters, filler such as "anything", "stuff" or "test"), do NOT write generic questions about the CONTEXT: return exactly {"questions": [], "error": "vague_topic"}.
 - Every question, answer and explanation must come from the CONTEXT only. Do not use outside knowledge.
+- Every question must be about the TOPIC. Retrieved CONTEXT can include unrelated passages: never quiz on those.
 - PREVIOUS QUESTIONS lists the questions already asked in this quiz. Each new question must cover a fact or concept that none of them covers, not a rewording of one. Two questions about the same fact are a repeat even if one is negated, flipped or uses a different number (e.g. "has 470 islands" and "has 600 islands" test the same fact).
 - If the CONTEXT has fewer than ${count} facts left that no previous question covers, return only as many questions as it supports. Return {"questions": []} if it has nothing related to the TOPIC or nothing left to ask; never quiz on unrelated material or repeat a question.
 ${f.rules}${tfRule}
@@ -213,6 +216,7 @@ export type BatchResult =
   // Nothing (left) to ask: the chunks passed the similarity threshold but don't cover the topic,
   // or the previous questions already used up the material.
   | { status: "empty" }
+  | { status: "vague" } // the model refused the topic as too vague to quiz on
   | { status: "invalid" }; // no usable question after QUIZ_ATTEMPTS tries
 
 /**
@@ -254,7 +258,9 @@ export async function generateQuizBatch(
       content = failed;
     }
 
-    const items = questionItems(parseModelJson(content));
+    const parsed = parseModelJson(content);
+    if (isVagueTopicVerdict(parsed)) return { status: "vague" };
+    const items = questionItems(parsed);
     if (items === null) continue;
     if (items.length === 0) return { status: "empty" };
 

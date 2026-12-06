@@ -8,6 +8,17 @@ export type QuizCount = (typeof QUIZ_COUNTS)[number];
 
 export const MAX_TOPIC_CHARS = 300;
 
+// A one-letter topic ("a") still pulls chunks past the similarity threshold, and the model then quizzes
+// on whatever came back. Both the form and the route reject topics this short before any API call.
+export const MIN_TOPIC_CHARS = 3;
+export const TOPIC_TOO_SHORT_MESSAGE = `Please enter a more specific topic (min. ${MIN_TOPIC_CHARS} characters).`;
+/** The model's verdict on a topic too vague to quiz on (see the quiz prompt); 422 `vague_topic`. */
+export const VAGUE_TOPIC_MESSAGE = "This topic is too vague to quiz on. Please enter a more specific topic.";
+
+/** Counts letters and digits only, so "a  " or "..." does not pass as a three-character topic. */
+export const isTopicTooShort = (topic: string): boolean =>
+  (topic.match(/[\p{L}\p{N}]/gu) ?? []).length < MIN_TOPIC_CHARS;
+
 /** Multiple choice (4 options) and true/false (2 options) share one shape. */
 export interface ChoiceQuestion {
   question: string;
@@ -53,10 +64,13 @@ export interface QuizBatchResponse {
   exhausted: boolean;
 }
 
-/** 422 `no_material`: the documents have nothing on this topic at all (first batch only). */
+/**
+ * 422 `no_material`: the documents have nothing on this topic at all (first batch only).
+ * 422 `vague_topic`: the model judged the topic too vague or meaningless to quiz on.
+ */
 export interface QuizErrorResponse {
   error: string;
-  code?: "no_material";
+  code?: "no_material" | "vague_topic";
 }
 
 export const isQuizType = (v: unknown): v is QuizType => QUIZ_TYPES.includes(v as QuizType);
@@ -159,6 +173,11 @@ export function questionItems(raw: unknown): unknown[] | null {
   const obj = raw as Record<string, unknown>;
   if (Array.isArray(obj.questions)) return obj.questions;
   return typeof obj.question === "string" ? [obj] : null;
+}
+
+/** True when the model refused the topic with {"error": "vague_topic"} instead of writing questions. */
+export function isVagueTopicVerdict(raw: unknown): boolean {
+  return typeof raw === "object" && raw !== null && (raw as Record<string, unknown>).error === "vague_topic";
 }
 
 /** Validates one question object from the model; null when it is malformed. */

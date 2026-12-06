@@ -18,7 +18,9 @@ import {
   MAX_TOPIC_CHARS,
   QUIZ_COUNTS,
   QUIZ_TYPES,
+  TOPIC_TOO_SHORT_MESSAGE,
   isEssay,
+  isTopicTooShort,
   type ChoiceQuestion,
   type EssayQuestion,
   type QuizBatchRequest,
@@ -650,7 +652,7 @@ export default function Quiz() {
   async function generate(e: FormEvent) {
     e.preventDefault();
     const t = topic.trim();
-    if (!t || starting) return;
+    if (isTopicTooShort(t) || starting) return;
 
     const next: Session = { topic: t, type, total: count };
     startRef.current?.abort();
@@ -819,6 +821,9 @@ export default function Quiz() {
   const playing = session !== null && q !== undefined && !showResults;
   const pad = (n: number) => String(n).padStart(2, "0");
   const keysHint = session?.type === "tf" ? "1–2" : "1–4";
+  // Start stays disabled below the minimum; the hint only appears once something is typed.
+  const topicTooShort = isTopicTooShort(topic.trim());
+  const topicHint = topicTooShort && topic.trim() !== "";
   const motionProps = reduceMotion ? { initial: false as const } : {};
 
   return (
@@ -912,8 +917,12 @@ export default function Quiz() {
                     <input
                       id="quiz-topic"
                       value={topic}
-                      onChange={(e) => setTopic(e.target.value)}
+                      onChange={(e) => {
+                        setTopic(e.target.value);
+                        setError(null); // the last start's error no longer applies to the edited topic
+                      }}
                       placeholder=" "
+                      aria-describedby="quiz-topic-hint"
                       maxLength={MAX_TOPIC_CHARS}
                       disabled={starting}
                       autoComplete="off"
@@ -933,7 +942,10 @@ export default function Quiz() {
                     </label>
                   </div>
                   <div className="mt-2.5 flex items-baseline justify-between gap-4 text-xs">
-                    <span className="text-zinc-600">e.g. Buatkan kuis tentang sejarah AI</span>
+                    {/* Once something is typed, a too-short topic swaps the example for the minimum. */}
+                    <span id="quiz-topic-hint" aria-live="polite" className={topicHint ? "text-zinc-300" : "text-zinc-600"}>
+                      {topicHint ? TOPIC_TOO_SHORT_MESSAGE : "e.g. Buatkan kuis tentang sejarah AI"}
+                    </span>
                     <span className="font-mono tabular-nums text-zinc-600">
                       {topic.length}/{MAX_TOPIC_CHARS}
                     </span>
@@ -963,7 +975,7 @@ export default function Quiz() {
                       type="submit"
                       busy={starting}
                       busyLabel="Writing questions"
-                      disabled={!topic.trim()}
+                      disabled={topicTooShort}
                     >
                       Start quiz
                     </OutlineAction>

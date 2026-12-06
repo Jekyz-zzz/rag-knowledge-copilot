@@ -9,7 +9,10 @@ import {
   MAX_QUIZ_QUESTIONS,
   MAX_TOPIC_CHARS,
   QUIZ_TYPES,
+  TOPIC_TOO_SHORT_MESSAGE,
+  VAGUE_TOPIC_MESSAGE,
   isEssay,
+  isTopicTooShort,
   isQuizType,
   type ChoiceQuestion,
   type QuizBatchResponse,
@@ -60,6 +63,7 @@ export async function POST(req: Request) {
 
     const topic = typeof rawTopic === "string" ? rawTopic.trim() : "";
     if (!topic) return badRequest("topic is required");
+    if (isTopicTooShort(topic)) return badRequest(TOPIC_TOO_SHORT_MESSAGE);
     if (topic.length > MAX_TOPIC_CHARS) return badRequest(`topic must be at most ${MAX_TOPIC_CHARS} characters`);
     if (!isQuizType(type)) return badRequest(`type must be one of ${QUIZ_TYPES.join(", ")}`);
     if (!isInt(count, 1, MAX_BATCH_SIZE)) return badRequest(`count must be an integer from 1 to ${MAX_BATCH_SIZE}`);
@@ -93,6 +97,11 @@ export async function POST(req: Request) {
       // Nothing at all on the first batch is a bad topic; later, it means the material ran out.
       if (previous.length === 0) return noMaterial;
       return NextResponse.json<QuizBatchResponse>({ startIndex, questions: [], exhausted: true });
+    }
+    if (result.status === "vague") {
+      // Mid-quiz the topic has already produced questions: treat a late refusal as running out.
+      if (previous.length > 0) return NextResponse.json<QuizBatchResponse>({ startIndex, questions: [], exhausted: true });
+      return NextResponse.json<QuizErrorResponse>({ error: VAGUE_TOPIC_MESSAGE, code: "vague_topic" }, { status: 422 });
     }
     if (result.status === "invalid") {
       console.error("DETAIL ERROR QUIZ: model returned invalid questions for topic:", topic);
