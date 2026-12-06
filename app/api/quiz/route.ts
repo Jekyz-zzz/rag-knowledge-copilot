@@ -8,11 +8,13 @@ import {
   MAX_PREVIOUS_CHARS,
   MAX_QUIZ_QUESTIONS,
   MAX_TOPIC_CHARS,
+  QUIZ_LANGUAGES,
   QUIZ_TYPES,
   TOPIC_TOO_SHORT_MESSAGE,
   VAGUE_TOPIC_MESSAGE,
   isEssay,
   isTopicTooShort,
+  isQuizLanguage,
   isQuizType,
   type ChoiceQuestion,
   type QuizBatchResponse,
@@ -59,13 +61,21 @@ export async function POST(req: Request) {
       return badRequest("Invalid JSON body");
     }
     if (typeof body !== "object" || body === null) return badRequest("Invalid JSON body");
-    const { topic: rawTopic, type, count, startIndex, previousQuestions = [] } = body as Record<string, unknown>;
+    const {
+      topic: rawTopic,
+      type,
+      count,
+      startIndex,
+      previousQuestions = [],
+      language = "auto",
+    } = body as Record<string, unknown>;
 
     const topic = typeof rawTopic === "string" ? rawTopic.trim() : "";
     if (!topic) return badRequest("topic is required");
     if (isTopicTooShort(topic)) return badRequest(TOPIC_TOO_SHORT_MESSAGE);
     if (topic.length > MAX_TOPIC_CHARS) return badRequest(`topic must be at most ${MAX_TOPIC_CHARS} characters`);
     if (!isQuizType(type)) return badRequest(`type must be one of ${QUIZ_TYPES.join(", ")}`);
+    if (!isQuizLanguage(language)) return badRequest(`language must be one of ${QUIZ_LANGUAGES.join(", ")}`);
     if (!isInt(count, 1, MAX_BATCH_SIZE)) return badRequest(`count must be an integer from 1 to ${MAX_BATCH_SIZE}`);
     if (!isInt(startIndex, 0, MAX_QUIZ_QUESTIONS - 1)) {
       return badRequest(`startIndex must be an integer from 0 to ${MAX_QUIZ_QUESTIONS - 1}`);
@@ -92,7 +102,7 @@ export async function POST(req: Request) {
     // Same rule as chat: no grounding, no LLM call.
     if (contexts.length === 0) return noMaterial;
 
-    const result = await generateQuizBatch(topic, contexts, type, { startIndex, count, previous });
+    const result = await generateQuizBatch(topic, contexts, type, { startIndex, count, previous, language });
     if (result.status === "empty") {
       // Nothing at all on the first batch is a bad topic; later, it means the material ran out.
       if (previous.length === 0) return noMaterial;

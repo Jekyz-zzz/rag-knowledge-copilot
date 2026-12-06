@@ -6,6 +6,10 @@ export type QuizType = (typeof QUIZ_TYPES)[number];
 export const QUIZ_COUNTS = [3, 5, 10] as const;
 export type QuizCount = (typeof QUIZ_COUNTS)[number];
 
+/** Language of the questions: "auto" follows the source documents, "en"/"id" force English/Indonesian. */
+export const QUIZ_LANGUAGES = ["auto", "en", "id"] as const;
+export type QuizLanguage = (typeof QUIZ_LANGUAGES)[number];
+
 export const MAX_TOPIC_CHARS = 300;
 
 // A one-letter topic ("a") still pulls chunks past the similarity threshold, and the model then quizzes
@@ -52,6 +56,8 @@ export interface QuizBatchRequest {
   startIndex: number;
   /** Texts of the questions already generated; each request is stateless, so the model needs them to avoid repeats. */
   previousQuestions: string[];
+  /** Optional for older clients; the route treats a missing value as "auto". */
+  language?: QuizLanguage;
 }
 
 /**
@@ -75,6 +81,10 @@ export interface QuizErrorResponse {
 
 export const isQuizType = (v: unknown): v is QuizType => QUIZ_TYPES.includes(v as QuizType);
 export const isQuizCount = (v: unknown): v is QuizCount => QUIZ_COUNTS.includes(v as QuizCount);
+export const isQuizLanguage = (v: unknown): v is QuizLanguage => QUIZ_LANGUAGES.includes(v as QuizLanguage);
+
+/** True/false button labels per language. */
+export const TF_LABELS = { en: ["True", "False"], id: ["Benar", "Salah"] } as const;
 
 // --- LaTeX inside JSON -------------------------------------------------------------------------
 // Models often forget to double LaTeX backslashes in JSON strings. Two failure modes:
@@ -122,16 +132,17 @@ const str = (v: unknown): string | null =>
 
 // Models sometimes prefix options with "A. " or "(B)" despite the prompt.
 const LETTER_PREFIX = /^\(?[A-D][.):]\s+/i;
-// Benar/Salah is still accepted (a model may answer an Indonesian topic in Indonesian), but shown as True/False.
+// Either language is accepted from the model; the labels shown are set by the quiz language (see toChoice).
 const TRUE_LABEL = /^(true|benar)$/i;
 const FALSE_LABEL = /^(false|salah)$/i;
+const INDONESIAN_LABEL = /^(benar|salah)$/i;
 
 function toIndex(v: unknown, size: number): number | null {
   const n = typeof v === "number" ? v : Number(v);
   return Number.isInteger(n) && n >= 0 && n < size ? n : null;
 }
 
-function toChoice(raw: Record<string, unknown>, type: "mcq" | "tf"): ChoiceQuestion | null {
+function toChoice(raw: Record<string, unknown>, type: "mcq" | "tf", language: QuizLanguage): ChoiceQuestion | null {
   const question = str(raw.question);
   const explanation = str(raw.explanation);
   const size = type === "mcq" ? 4 : 2;
@@ -144,11 +155,13 @@ function toChoice(raw: Record<string, unknown>, type: "mcq" | "tf"): ChoiceQuest
   if (index === null) return null;
 
   if (type === "tf") {
-    // Canonical order: true first. The labels are always English, like the rest of the UI.
+    // Canonical order: true first. The labels match the questions' language: forced by "en"/"id",
+    // and with "auto" taken from the model's own labels (it writes Benar/Salah for Indonesian questions).
     const trueAt = texts.findIndex((o) => TRUE_LABEL.test(o));
     const falseAt = texts.findIndex((o) => FALSE_LABEL.test(o));
     if (trueAt === -1 || falseAt === -1) return null;
-    return { question, options: ["True", "False"], correct_answer_index: index === trueAt ? 0 : 1, explanation };
+    const lang = language === "auto" ? (texts.some((o) => INDONESIAN_LABEL.test(o)) ? "id" : "en") : language;
+    return { question, options: [...TF_LABELS[lang]], correct_answer_index: index === trueAt ? 0 : 1, explanation };
   }
 
   if (new Set(texts.map((o) => o.toLowerCase())).size !== size) return null;
@@ -180,10 +193,10 @@ export function isVagueTopicVerdict(raw: unknown): boolean {
 }
 
 /** Validates one question object from the model; null when it is malformed. */
-export function parseQuestion(raw: unknown, type: QuizType): QuizQuestion | null {
+export function parseQuestion(raw: unknown, type: QuizType, language: QuizLanguage = "auto"): QuizQuestion | null {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return null;
   const obj = raw as Record<string, unknown>;
-  return type === "essay" ? toEssay(obj) : toChoice(obj, type);
+  return type === "essay" ? toEssay(obj) : toChoice(obj, type, language);
 }
 
 /** Case- and whitespace-insensitive key, used to reject a question that repeats an earlier one verbatim. */

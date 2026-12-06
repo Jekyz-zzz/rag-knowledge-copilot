@@ -18,6 +18,7 @@ import {
   MAX_ESSAY_ANSWER_CHARS,
   MAX_TOPIC_CHARS,
   QUIZ_COUNTS,
+  QUIZ_LANGUAGES,
   QUIZ_TYPES,
   TOPIC_TOO_SHORT_MESSAGE,
   isEssay,
@@ -29,6 +30,7 @@ import {
   type QuizBatchRequest,
   type QuizBatchResponse,
   type QuizCount,
+  type QuizLanguage,
   type QuizErrorResponse,
   type QuizQuestion,
   type QuizType,
@@ -38,6 +40,12 @@ const TYPE_LABELS: Record<QuizType, string> = {
   mcq: "Multiple Choice",
   tf: "True/False",
   essay: "Essay",
+};
+
+const LANGUAGE_LABELS: Record<QuizLanguage, string> = {
+  auto: "Auto",
+  en: "English",
+  id: "Indonesian",
 };
 
 const LETTERS = ["A", "B", "C", "D"];
@@ -602,6 +610,7 @@ function Results({
 interface Session {
   topic: string;
   type: QuizType;
+  language: QuizLanguage;
   total: QuizCount;
 }
 
@@ -631,6 +640,7 @@ async function requestBatch(
     count: Math.min(BATCH_SIZE, session.total - startIndex),
     startIndex,
     previousQuestions: previous,
+    language: session.language,
   };
   let res: Response;
   try {
@@ -701,6 +711,7 @@ export default function Quiz() {
   const [topic, setTopic] = useState("");
   const [count, setCount] = useState<QuizCount>(3);
   const [type, setType] = useState<QuizType>("mcq");
+  const [language, setLanguage] = useState<QuizLanguage>("auto");
 
   // Quiz: questions arrive in batches into a buffer; the next batch is prefetched in the background.
   const [session, setSession] = useState<Session | null>(null);
@@ -763,7 +774,7 @@ export default function Quiz() {
     const t = topic.trim();
     if (isTopicTooShort(t) || starting) return;
 
-    const next: Session = { topic: t, type, total: count };
+    const next: Session = { topic: t, type, language, total: count };
     startRef.current?.abort();
     stopBackground();
     const controller = new AbortController();
@@ -1122,6 +1133,14 @@ export default function Quiz() {
                   format={(t) => TYPE_LABELS[t]}
                   disabled={starting}
                   onChange={setType}
+                />
+                <ToggleGroup<QuizLanguage>
+                  label="Language"
+                  value={language}
+                  options={QUIZ_LANGUAGES}
+                  format={(l) => LANGUAGE_LABELS[l]}
+                  disabled={starting}
+                  onChange={setLanguage}
                 />
 
                 <div className="space-y-4 border-t border-zinc-800 pt-8">
