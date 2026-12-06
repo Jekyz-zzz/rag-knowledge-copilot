@@ -26,12 +26,70 @@ import { normalizeMath } from "@/lib/markdown";
 import { MAX_HISTORY_MESSAGES, MAX_QUESTION_CHARS, type ChatMessage } from "@/lib/history";
 import { CAPACITY_MESSAGE } from "@/lib/errors";
 
-// Shown on the empty state; a click sends the question as is.
-const SUGGESTED_PROMPTS = [
-  "What is the candidate's primary programming language?",
-  "Summarize their experience with LLMs.",
-  "Which ML frameworks does the candidate use?",
+// The empty state suggests questions about the newest documents; a click sends the question as is.
+const SUGGESTION_COUNT = 3;
+const SUGGESTION_TEMPLATES = [
+  (title: string) => `What is the main topic of '${title}'?`,
+  (title: string) => `Summarize the key points of '${title}'.`,
+  (title: string) => `Can you explain the details in '${title}'?`,
 ];
+// Used when no title reads like a name (only file names or ids such as "1706.03762v7").
+const GENERIC_PROMPTS = [
+  "What are the main ideas discussed across these documents?",
+  "Can you summarize the information provided in the context?",
+  "What is the most important information in these documents?",
+];
+// Keeps a long title (a scraped page's <title>, say) from filling the row or the question box.
+const MAX_SUGGESTION_TITLE_CHARS = 80;
+
+/** Turns a file-name-like title into words: drops .pdf/.txt/.md, "_" and "-" become spaces. */
+function cleanTitle(title: string): string {
+  return title
+    .trim()
+    .replace(/\.(pdf|txt|md)$/i, "")
+    .replace(/[_-]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/** False for ids (no space and over 8 chars: arXiv numbers, hashes) and for very short titles. */
+function isReadableTitle(title: string): boolean {
+  if (title.length < 5) return false;
+  return title.includes(" ") || title.length <= 8;
+}
+
+// A UUID is checked before cleaning: its dashes would otherwise become spaces and pass as words.
+const UUID_TITLE = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}(\.(pdf|txt|md))?$/i;
+
+const shorten = (title: string) =>
+  title.length > MAX_SUGGESTION_TITLE_CHARS ? `${title.slice(0, MAX_SUGGESTION_TITLE_CHARS - 1).trimEnd()}…` : title;
+
+/**
+ * Three questions from the newest readable titles (the API lists newest first); documents with unreadable
+ * titles are skipped. Each row uses the next template, and with fewer than three readable titles they repeat,
+ * so one document still gets three different questions. No readable title at all gives GENERIC_PROMPTS,
+ * and no documents gives none.
+ */
+function suggestedPrompts(titles: string[]): string[] {
+  if (titles.length === 0) return [];
+  const readable = titles
+    .filter((t) => !UUID_TITLE.test(t.trim()))
+    .map(cleanTitle)
+    .filter(isReadableTitle)
+    .slice(0, SUGGESTION_COUNT)
+    .map(shorten);
+  if (readable.length === 0) return GENERIC_PROMPTS;
+  return SUGGESTION_TEMPLATES.map((template, i) => template(readable[i % readable.length]));
+}
+
+/** loading: nothing shown yet. failed: suggestions hidden, so a server error never reads as "no documents". */
+type DocTitles = { status: "loading" } | { status: "failed" } | { status: "ready"; titles: string[] };
+
+function isDocumentList(value: unknown): value is { documents: { title: string }[] } {
+  if (typeof value !== "object" || value === null) return false;
+  const docs = (value as { documents?: unknown }).documents;
+  return Array.isArray(docs) && docs.every((d) => typeof d === "object" && d !== null && typeof (d as { title?: unknown }).title === "string");
+}
 
 // One question + its streamed answer. Finished turns are also sent back to /api/chat as history.
 interface Turn {
@@ -426,6 +484,27 @@ export default function Chat() {
 /* ───────────────────────────────────────────────────────────────── */
 
 function EmptyState({ onPick }: { onPick: (prompt: string) => void }) {
+  // Fetched on every mount: the empty state unmounts with the tab and after the first question, so coming
+  // back from Ingest (or clearing the history) shows the current documents.
+  const [docs, setDocs] = useState<DocTitles>({ status: "loading" });
+
+  useEffect(() => {
+    const controller = new AbortController();
+    (async () => {
+      try {
+        const res = await fetch("/api/documents", { cache: "no-store", signal: controller.signal });
+        const body: unknown = res.ok ? await res.json() : null;
+        if (!isDocumentList(body)) throw new Error(`Unexpected /api/documents response (${res.status})`);
+        setDocs({ status: "ready", titles: body.documents.map((d) => d.title) });
+      } catch {
+        if (!controller.signal.aborted) setDocs({ status: "failed" });
+      }
+    })();
+    return () => controller.abort();
+  }, []);
+
+  const prompts = docs.status === "ready" ? suggestedPrompts(docs.titles) : [];
+
   return (
     <motion.div
       initial={{ opacity: 0, y: 8 }}
@@ -436,31 +515,48 @@ function EmptyState({ onPick }: { onPick: (prompt: string) => void }) {
       <p className="max-w-lg text-base leading-relaxed text-zinc-400">
         Ask anything about your ingested documents. Every answer is grounded in them and cites its sources.
       </p>
-      <p className={cn(CAPTION, "mb-4 mt-12 text-zinc-300")}>Try asking</p>
-      {/* A ruled list like the Quiz answers: hover draws a 2px white rule on the left. */}
-      <ul className="border-t border-zinc-800">
-        {SUGGESTED_PROMPTS.map((prompt, i) => (
-          <li key={prompt}>
-            <button
-              type="button"
-              onClick={() => onPick(prompt)}
-              className="group relative flex w-full items-center gap-5 border-b border-zinc-800 py-4 pl-4 pr-1 text-left transition-colors hover:bg-zinc-900/40 focus-visible:bg-zinc-900/40 focus-visible:outline-none"
-            >
-              <span
-                aria-hidden
-                className="absolute inset-y-0 left-0 w-[2px] origin-top scale-y-0 bg-zinc-50 transition-transform duration-200 group-hover:scale-y-100 group-focus-visible:scale-y-100"
-              />
-              <span className="w-5 shrink-0 font-mono text-sm text-zinc-600 transition-colors group-hover:text-zinc-50">
-                {String(i + 1).padStart(2, "0")}
-              </span>
-              <span className="flex-1 font-serif text-lg leading-snug text-zinc-300 transition-colors group-hover:text-zinc-50">
-                {prompt}
-              </span>
-              <ArrowRight className="h-4 w-4 shrink-0 text-zinc-600 transition duration-200 group-hover:translate-x-1 group-hover:text-zinc-50" />
-            </button>
-          </li>
-        ))}
-      </ul>
+      {docs.status === "ready" && prompts.length === 0 && (
+        <motion.div
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          transition={{ duration: 0.3, ease }}
+          className="mt-12 max-w-lg border-t border-zinc-800 pt-6"
+        >
+          <p className={cn(CAPTION, "mb-3 text-zinc-500")}>Library — Empty</p>
+          <p className="font-serif text-lg leading-snug text-zinc-300">
+            No documents ingested yet. Go to the Ingest tab to add some.
+          </p>
+        </motion.div>
+      )}
+      {prompts.length > 0 && (
+        <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.3, ease }}>
+          <p className={cn(CAPTION, "mb-4 mt-12 text-zinc-300")}>Try asking</p>
+          {/* A ruled list like the Quiz answers: hover draws a 2px white rule on the left. */}
+          <ul className="border-t border-zinc-800">
+            {prompts.map((prompt, i) => (
+              <li key={prompt}>
+                <button
+                  type="button"
+                  onClick={() => onPick(prompt)}
+                  className="group relative flex w-full items-center gap-5 border-b border-zinc-800 py-4 pl-4 pr-1 text-left transition-colors hover:bg-zinc-900/40 focus-visible:bg-zinc-900/40 focus-visible:outline-none"
+                >
+                  <span
+                    aria-hidden
+                    className="absolute inset-y-0 left-0 w-[2px] origin-top scale-y-0 bg-zinc-50 transition-transform duration-200 group-hover:scale-y-100 group-focus-visible:scale-y-100"
+                  />
+                  <span className="w-5 shrink-0 font-mono text-sm text-zinc-600 transition-colors group-hover:text-zinc-50">
+                    {String(i + 1).padStart(2, "0")}
+                  </span>
+                  <span className="flex-1 font-serif text-lg leading-snug text-zinc-300 transition-colors group-hover:text-zinc-50">
+                    {prompt}
+                  </span>
+                  <ArrowRight className="h-4 w-4 shrink-0 text-zinc-600 transition duration-200 group-hover:translate-x-1 group-hover:text-zinc-50" />
+                </button>
+              </li>
+            ))}
+          </ul>
+        </motion.div>
+      )}
     </motion.div>
   );
 }
