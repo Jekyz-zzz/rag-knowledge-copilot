@@ -1,47 +1,22 @@
 "use client";
 
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
-import {
-  AnimatePresence,
-  animate,
-  motion,
-  useMotionValue,
-  useReducedMotion,
-  useTransform,
-  type Variants,
-} from "framer-motion";
+import { AnimatePresence, motion, useReducedMotion, type Variants } from "framer-motion";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
-import {
-  ArrowRight,
-  Check,
-  CircleAlert,
-  Eye,
-  Flame,
-  GraduationCap,
-  Lightbulb,
-  LoaderCircle,
-  PenLine,
-  Plus,
-  RotateCcw,
-  Sparkles,
-  Trophy,
-  X,
-} from "lucide-react";
-import { Input } from "@/components/ui/input";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Textarea } from "@/components/ui/textarea";
+import { ArrowRight, Check, CircleAlert, LoaderCircle, Minus, RotateCcw, X } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { cn } from "@/lib/utils";
 import { normalizeMath } from "@/lib/markdown";
 import {
   BATCH_SIZE,
   MAX_TOPIC_CHARS,
   QUIZ_COUNTS,
+  QUIZ_TYPES,
   isEssay,
-  isQuizCount,
-  isQuizType,
   type ChoiceQuestion,
   type EssayQuestion,
   type QuizBatchRequest,
@@ -60,32 +35,28 @@ const TYPE_LABELS: Record<QuizType, string> = {
 
 const LETTERS = ["A", "B", "C", "D"];
 
-// One hue per answer slot, so options are recognisable at a glance (and by key: 1-4 / A-D).
-const LETTER_TONES = [
-  "bg-indigo-500/20 text-indigo-200 ring-indigo-400/40",
-  "bg-violet-500/20 text-violet-200 ring-violet-400/40",
-  "bg-sky-500/20 text-sky-200 ring-sky-400/40",
-  "bg-amber-500/20 text-amber-200 ring-amber-400/40",
-];
-
 // --- Motion ------------------------------------------------------------------------------------
+// Short, linear-feeling tweens. No springs or bounces: movement should read as page turns.
 
-const SPRING = { type: "spring", stiffness: 380, damping: 26 } as const;
-const BOUNCY = { type: "spring", stiffness: 260, damping: 14 } as const;
+const EASE = [0.22, 1, 0.36, 1] as const;
 
-/** Question slides: spring in from the right, quick fade out to the left. */
 const SLIDE: Variants = {
-  enter: { opacity: 0, x: 72, scale: 0.97 },
-  center: { opacity: 1, x: 0, scale: 1, transition: { type: "spring", stiffness: 260, damping: 26 } },
-  exit: { opacity: 0, x: -72, scale: 0.97, transition: { duration: 0.18, ease: "easeIn" } },
+  enter: { opacity: 0, x: 24 },
+  center: { opacity: 1, x: 0, transition: { duration: 0.28, ease: EASE } },
+  exit: { opacity: 0, x: -24, transition: { duration: 0.16, ease: "easeIn" } },
 };
 
-/** Whole screens (lobby, quiz, results). */
 const SCREEN: Variants = {
-  enter: { opacity: 0, y: 16 },
-  center: { opacity: 1, y: 0, transition: SPRING },
-  exit: { opacity: 0, y: -12, transition: { duration: 0.15 } },
+  enter: { opacity: 0, y: 8 },
+  center: { opacity: 1, y: 0, transition: { duration: 0.3, ease: EASE } },
+  exit: { opacity: 0, transition: { duration: 0.12 } },
 };
+
+const FADE_IN = {
+  initial: { opacity: 0, y: 6 },
+  animate: { opacity: 1, y: 0 },
+  transition: { duration: 0.3, ease: EASE },
+} as const;
 
 // --- Markdown ----------------------------------------------------------------------------------
 
@@ -93,7 +64,7 @@ const SCREEN: Variants = {
 const INLINE: Components = { p: ({ children }) => <>{children}</> };
 
 const PROSE =
-  "prose prose-invert prose-sm max-w-none break-words text-zinc-300 prose-p:my-1.5 prose-strong:text-zinc-100 prose-code:text-zinc-100";
+  "prose prose-invert prose-sm max-w-none break-words text-zinc-300 prose-p:my-1.5 prose-p:leading-relaxed prose-strong:text-zinc-100 prose-code:text-zinc-100";
 
 /** Markdown + GFM + LaTeX. Only $$...$$ is math, so prices like "$5" stay text. */
 function Md({ children, inline = false }: { children: string; inline?: boolean }) {
@@ -110,23 +81,17 @@ function Md({ children, inline = false }: { children: string; inline?: boolean }
 
 // --- Building blocks ---------------------------------------------------------------------------
 
-/** Glass panel with a thin gradient border (the 1px padding of the gradient shell is the border). */
-function GlassCard({ children, className, glow }: { children: ReactNode; className?: string; glow?: string }) {
+/** Small uppercase label: the Swiss "caption" used for section names and metadata. */
+function Eyebrow({ children, className }: { children: ReactNode; className?: string }) {
   return (
-    <div
-      className={cn(
-        "rounded-3xl bg-gradient-to-br from-indigo-400/50 via-white/[0.06] to-fuchsia-400/40 p-px shadow-2xl shadow-black/40",
-        glow
-      )}
-    >
-      <div className={cn("relative rounded-[calc(1.5rem-1px)] bg-zinc-950/75 backdrop-blur-xl", className)}>
-        {children}
-      </div>
-    </div>
+    <p className={cn("font-mono text-[11px] font-medium uppercase tracking-[0.18em] text-zinc-500", className)}>
+      {children}
+    </p>
   );
 }
 
-function PrimaryButton({
+/** Solid, square-cornered primary action. */
+function SolidButton({
   children,
   onClick,
   disabled,
@@ -140,64 +105,114 @@ function PrimaryButton({
   className?: string;
 }) {
   return (
-    <motion.button
+    <button
       type={type}
       onClick={onClick}
       disabled={disabled}
-      whileHover={disabled ? undefined : { scale: 1.03, y: -1 }}
-      whileTap={disabled ? undefined : { scale: 0.95 }}
-      transition={SPRING}
       className={cn(
-        "inline-flex h-12 items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-indigo-500 via-violet-500 to-fuchsia-500 px-6 text-sm font-semibold text-white shadow-lg shadow-indigo-500/30 outline-none ring-offset-2 ring-offset-zinc-950 focus-visible:ring-2 focus-visible:ring-indigo-300 disabled:cursor-not-allowed disabled:opacity-40 disabled:shadow-none [&_svg]:size-4",
+        "inline-flex h-11 items-center justify-center gap-2 rounded-sm bg-zinc-50 px-5 text-sm font-medium text-zinc-950 transition-colors hover:bg-zinc-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400 focus-visible:ring-offset-2 focus-visible:ring-offset-zinc-950 disabled:cursor-not-allowed disabled:bg-zinc-800 disabled:text-zinc-500 [&_svg]:size-4",
         className
       )}
     >
       {children}
-    </motion.button>
+    </button>
   );
 }
 
-function GhostButton({ children, onClick, className }: { children: ReactNode; onClick: () => void; className?: string }) {
+// --- Lobby texture -----------------------------------------------------------------------------
+
+/** Fractal-noise tile, drawn at 5% opacity so the background does not read as flat, sterile black. */
+const NOISE_URI = `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E")`;
+
+/** Short bright L-shapes on the frame's corners: the "registration marks" of the lobby panel. */
+function CornerMarks() {
+  const base = "pointer-events-none absolute h-2.5 w-2.5 border-zinc-500";
   return (
-    <motion.button
-      type="button"
-      onClick={onClick}
-      whileHover={{ scale: 1.03 }}
-      whileTap={{ scale: 0.95 }}
-      transition={SPRING}
-      className={cn(
-        "inline-flex h-12 items-center justify-center gap-2 rounded-2xl border border-white/10 bg-white/[0.04] px-5 text-sm font-medium text-zinc-200 outline-none transition-colors hover:bg-white/[0.08] focus-visible:ring-2 focus-visible:ring-indigo-300 [&_svg]:size-4",
-        className
-      )}
-    >
-      {children}
-    </motion.button>
+    <>
+      <span aria-hidden className={cn(base, "-left-px -top-px border-l border-t")} />
+      <span aria-hidden className={cn(base, "-right-px -top-px border-r border-t")} />
+      <span aria-hidden className={cn(base, "-bottom-px -left-px border-b border-l")} />
+      <span aria-hidden className={cn(base, "-bottom-px -right-px border-b border-r")} />
+    </>
   );
 }
 
-/** The question itself: large type on a glass card. */
-function QuestionCard({ number, question }: { number: number; question: string }) {
+/**
+ * Toggle group: inactive options are muted; hovering draws an underline from the left; the active
+ * option is white, fully underlined and gets an amber check that slides in.
+ */
+function ToggleGroup<T extends string | number>({
+  label,
+  value,
+  options,
+  format,
+  disabled,
+  onChange,
+}: {
+  label: string;
+  value: T;
+  options: readonly T[];
+  format: (v: T) => string;
+  disabled?: boolean;
+  onChange: (v: T) => void;
+}) {
   return (
-    <GlassCard className="px-6 py-8 sm:px-10 sm:py-12">
-      <p className="mb-4 font-mono text-xs font-medium uppercase tracking-[0.25em] text-indigo-300/80">
-        Question {String(number).padStart(2, "0")}
-      </p>
-      <h2 className="text-balance text-2xl font-semibold leading-snug tracking-tight text-zinc-50 sm:text-3xl">
-        <Md inline>{question}</Md>
-      </h2>
-    </GlassCard>
+    <fieldset disabled={disabled}>
+      <legend className="mb-4 font-mono text-[11px] font-medium uppercase tracking-[0.18em] text-zinc-300">
+        {label}
+      </legend>
+      <div className="flex flex-wrap gap-x-7 gap-y-3">
+        {options.map((opt) => {
+          const active = opt === value;
+          return (
+            <button
+              key={String(opt)}
+              type="button"
+              aria-pressed={active}
+              onClick={() => onChange(opt)}
+              className={cn(
+                "group relative inline-flex items-center pb-1.5 text-sm transition-colors duration-200 focus-visible:outline-none disabled:cursor-not-allowed",
+                active ? "text-zinc-50" : "text-zinc-500 hover:text-zinc-300 focus-visible:text-zinc-300"
+              )}
+            >
+              <span
+                aria-hidden
+                className={cn(
+                  "inline-flex overflow-hidden transition-[width,opacity] duration-200 ease-out",
+                  active ? "w-5 opacity-100" : "w-0 opacity-0"
+                )}
+              >
+                <Check className="h-3.5 w-3.5 shrink-0 text-amber-400" strokeWidth={3} />
+              </span>
+              {format(opt)}
+              <span
+                aria-hidden
+                className={cn(
+                  "absolute inset-x-0 -bottom-px h-px origin-left transition-transform duration-300 ease-out",
+                  active
+                    ? "scale-x-100 bg-zinc-50"
+                    : "scale-x-0 bg-zinc-500 group-hover:scale-x-100 group-focus-visible:scale-x-100"
+                )}
+              />
+            </button>
+          );
+        })}
+      </div>
+    </fieldset>
+  );
+}
+
+// --- Gameplay ----------------------------------------------------------------------------------
+
+function QuestionText({ question }: { question: string }) {
+  return (
+    <h2 className="mb-12 font-serif text-4xl font-normal leading-tight tracking-tight text-zinc-50 md:text-5xl">
+      <Md inline>{question}</Md>
+    </h2>
   );
 }
 
 type OptionState = "idle" | "correct" | "wrong" | "dim";
-
-const OPTION_STYLES: Record<OptionState, string> = {
-  idle: "border-white/10 bg-white/[0.035] text-zinc-100 hover:border-indigo-400/60 hover:bg-indigo-500/10",
-  correct:
-    "border-emerald-400/90 bg-emerald-500/15 text-emerald-50 shadow-[0_0_36px_-6px_rgba(16,185,129,0.65)]",
-  wrong: "border-rose-400/90 bg-rose-500/15 text-rose-50 shadow-[0_0_36px_-6px_rgba(244,63,94,0.6)]",
-  dim: "border-white/5 bg-white/[0.02] text-zinc-400 opacity-50",
-};
 
 function optionState(q: ChoiceQuestion, index: number, picked: number | undefined): OptionState {
   if (picked === undefined) return "idle";
@@ -209,110 +224,85 @@ function optionState(q: ChoiceQuestion, index: number, picked: number | undefine
 const answerName = (q: ChoiceQuestion, index: number, trueFalse: boolean) =>
   trueFalse ? q.options[index] : LETTERS[index];
 
-function OptionButton({
+function OptionRow({
   index,
   label,
   state,
-  trueFalse,
   disabled,
-  reduceMotion,
   onPick,
 }: {
   index: number;
   label: string;
   state: OptionState;
-  trueFalse: boolean;
   disabled: boolean;
-  reduceMotion: boolean;
   onPick: () => void;
 }) {
-  // A wrong pick shakes; the right answer pops. Skipped for users who prefer reduced motion.
-  const feedback =
-    reduceMotion || state === "idle" || state === "dim"
-      ? undefined
-      : state === "wrong"
-        ? { x: [0, -10, 9, -6, 4, 0], transition: { duration: 0.45 } }
-        : { scale: [1, 1.04, 1], transition: { duration: 0.4 } };
-
-  const badge =
-    state === "correct" ? (
-      <Check className="h-5 w-5" strokeWidth={3} />
-    ) : state === "wrong" ? (
-      <X className="h-5 w-5" strokeWidth={3} />
-    ) : trueFalse ? (
-      index === 0 ? (
-        <Check className="h-5 w-5" strokeWidth={2.5} />
-      ) : (
-        <X className="h-5 w-5" strokeWidth={2.5} />
-      )
-    ) : (
-      LETTERS[index]
-    );
-
   return (
-    <motion.button
-      type="button"
-      onClick={onPick}
-      disabled={disabled}
-      aria-pressed={state === "correct" || state === "wrong" ? true : undefined}
-      aria-keyshortcuts={String(index + 1)}
-      initial={{ opacity: 0, y: 14 }}
-      animate={{ opacity: 1, y: 0, ...feedback }}
-      transition={{ ...BOUNCY, delay: 0.08 + index * 0.05 }}
-      whileHover={disabled ? undefined : { y: -3, scale: 1.015 }}
-      whileTap={disabled ? undefined : { scale: 0.96 }}
-      className={cn(
-        "group flex min-h-[76px] w-full items-center gap-4 rounded-2xl border-2 px-4 py-3.5 text-left text-base font-medium outline-none backdrop-blur-sm transition-colors duration-200 focus-visible:ring-2 focus-visible:ring-indigo-300 disabled:cursor-default sm:min-h-[88px] sm:text-lg",
-        OPTION_STYLES[state],
-        trueFalse && "justify-center text-center sm:min-h-[112px] sm:text-xl"
-      )}
-    >
-      <span
+    <li className="border-b border-zinc-800">
+      <button
+        type="button"
+        onClick={onPick}
+        disabled={disabled}
+        aria-keyshortcuts={String(index + 1)}
         className={cn(
-          "flex h-10 w-10 shrink-0 items-center justify-center rounded-xl font-mono text-sm font-bold ring-1 transition-colors",
-          state === "correct"
-            ? "bg-emerald-500 text-emerald-950 ring-emerald-300"
-            : state === "wrong"
-              ? "bg-rose-500 text-rose-950 ring-rose-300"
-              : trueFalse
-                ? index === 0
-                  ? "bg-emerald-500/15 text-emerald-300 ring-emerald-400/30"
-                  : "bg-rose-500/15 text-rose-300 ring-rose-400/30"
-                : LETTER_TONES[index]
+          // The left rule is always 2px (transparent when idle), so hover only shifts padding, not layout width.
+          "group flex w-full items-baseline gap-6 border-l-2 py-5 text-left transition-[padding,border-color,color] duration-200 ease-out focus-visible:outline-none disabled:cursor-default",
+          state === "idle" &&
+            "border-transparent pl-0 hover:border-zinc-50 hover:pl-4 focus-visible:border-zinc-50 focus-visible:pl-4",
+          state === "correct" && "border-emerald-400 pl-4",
+          state === "wrong" && "border-rose-400 pl-4",
+          state === "dim" && "border-transparent pl-0"
         )}
       >
-        {badge}
-      </span>
-      <span className={cn("min-w-0 break-words", !trueFalse && "flex-1")}>
-        <Md inline>{label}</Md>
-      </span>
-    </motion.button>
+        <span
+          className={cn(
+            "w-5 shrink-0 font-mono text-sm transition-colors",
+            state === "idle" && "text-zinc-500 group-hover:text-zinc-50 group-focus-visible:text-zinc-50",
+            state === "correct" && "text-emerald-400",
+            state === "wrong" && "text-rose-400",
+            state === "dim" && "text-zinc-700"
+          )}
+        >
+          {LETTERS[index]}
+        </span>
+        <span
+          className={cn(
+            "min-w-0 flex-1 break-words text-lg leading-snug",
+            state === "idle" && "text-zinc-200",
+            state === "correct" && "text-emerald-400",
+            state === "wrong" && "text-rose-400",
+            state === "dim" && "text-zinc-600"
+          )}
+        >
+          <Md inline>{label}</Md>
+        </span>
+        {(state === "correct" || state === "wrong") && (
+          <span
+            className={cn(
+              "shrink-0 font-mono text-[11px] uppercase tracking-[0.18em]",
+              state === "correct" ? "text-emerald-400" : "text-rose-400"
+            )}
+          >
+            {state === "correct" ? "Correct" : "Your answer"}
+          </span>
+        )}
+      </button>
+    </li>
   );
 }
 
-function FeedbackPanel({
-  tone,
-  title,
-  children,
-}: {
-  tone: "correct" | "wrong" | "info";
-  title: ReactNode;
-  children: ReactNode;
-}) {
-  const accent = {
-    correct: "border-emerald-400/30 bg-emerald-500/[0.07] text-emerald-300",
-    wrong: "border-rose-400/30 bg-rose-500/[0.07] text-rose-300",
-    info: "border-indigo-400/30 bg-indigo-500/[0.07] text-indigo-300",
-  }[tone];
+/** Thin-bordered note under the answers: explanation, ideal answer. */
+function NoteBox({ title, tone = "neutral", children }: { title: ReactNode; tone?: "correct" | "wrong" | "neutral"; children: ReactNode }) {
   return (
-    <motion.div
-      initial={{ opacity: 0, y: 16 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ ...SPRING, delay: 0.15 }}
-      className={cn("rounded-2xl border px-5 py-4 backdrop-blur-sm", accent)}
-      role="status"
-    >
-      <p className="mb-1.5 flex items-center gap-2 text-sm font-semibold">{title}</p>
+    <motion.div {...FADE_IN} className="border border-zinc-800 bg-zinc-900/50 p-6" role="status">
+      <p
+        className={cn(
+          "mb-2 text-sm font-medium",
+          tone === "correct" ? "text-emerald-400" : tone === "wrong" ? "text-rose-400" : "text-zinc-100"
+        )}
+      >
+        {title}
+      </p>
       <div className={PROSE}>{children}</div>
     </motion.div>
   );
@@ -323,57 +313,41 @@ function ChoiceView({
   number,
   trueFalse,
   picked,
-  reduceMotion,
   onPick,
 }: {
   q: ChoiceQuestion;
   number: number;
   trueFalse: boolean;
   picked: number | undefined;
-  reduceMotion: boolean;
   onPick: (index: number) => void;
 }) {
   const answered = picked !== undefined;
   const correct = picked === q.correct_answer_index;
 
   return (
-    <div className="space-y-5">
-      <QuestionCard number={number} question={q.question} />
-      <div
-        role="group"
-        aria-label={`Answers to question ${number}`}
-        className={cn("grid gap-3", trueFalse ? "grid-cols-2" : "sm:grid-cols-2")}
-      >
+    <div>
+      <QuestionText question={q.question} />
+      <ul aria-label={`Answers to question ${number}`} className="flex flex-col border-t border-zinc-800">
         {q.options.map((option, i) => (
-          <OptionButton
+          <OptionRow
             key={i}
             index={i}
             label={option}
             state={optionState(q, i, picked)}
-            trueFalse={trueFalse}
             disabled={answered}
-            reduceMotion={reduceMotion}
             onPick={() => onPick(i)}
           />
         ))}
-      </div>
+      </ul>
       {answered && (
-        <FeedbackPanel
-          tone={correct ? "correct" : "wrong"}
-          title={
-            correct ? (
-              <>
-                <Sparkles className="h-4 w-4" /> Correct!
-              </>
-            ) : (
-              <>
-                <Lightbulb className="h-4 w-4" /> Not quite. The answer is {answerName(q, q.correct_answer_index, trueFalse)}.
-              </>
-            )
-          }
-        >
-          <Md>{q.explanation}</Md>
-        </FeedbackPanel>
+        <div className="mt-8">
+          <NoteBox
+            tone={correct ? "correct" : "wrong"}
+            title={correct ? "Correct." : `Incorrect. The answer is ${answerName(q, q.correct_answer_index, trueFalse)}.`}
+          >
+            <Md>{q.explanation}</Md>
+          </NoteBox>
+        </div>
       )}
     </div>
   );
@@ -395,44 +369,32 @@ function EssayView({
   onReveal: () => void;
 }) {
   return (
-    <div className="space-y-5">
-      <QuestionCard number={number} question={q.question} />
-      <motion.div initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} transition={{ ...SPRING, delay: 0.1 }}>
-        <Textarea
-          value={draft}
-          onChange={(e) => onDraft(e.target.value)}
-          readOnly={revealed}
-          placeholder="Tulis jawabanmu di sini…"
-          aria-label={`Answer to question ${number}`}
-          className="min-h-[140px] rounded-2xl border-2 border-white/10 bg-white/[0.035] px-4 py-3 text-base text-zinc-100 backdrop-blur-sm placeholder:text-zinc-500 focus-visible:border-indigo-400/60 focus-visible:ring-0"
-        />
-      </motion.div>
+    <div>
+      <QuestionText question={q.question} />
+      <label htmlFor={`essay-${number}`} className="mb-3 block">
+        <Eyebrow>Your answer</Eyebrow>
+      </label>
+      <textarea
+        id={`essay-${number}`}
+        value={draft}
+        onChange={(e) => onDraft(e.target.value)}
+        readOnly={revealed}
+        placeholder="Tulis jawabanmu di sini…"
+        rows={6}
+        className="block w-full resize-y rounded-none border border-zinc-800 bg-transparent p-4 text-base leading-relaxed text-zinc-100 placeholder:text-zinc-600 focus:border-zinc-500 focus:outline-none read-only:text-zinc-400"
+      />
       {!revealed ? (
-        <GhostButton onClick={onReveal}>
-          <Eye /> Lihat Jawaban Ideal
-        </GhostButton>
+        <Button variant="outline" onClick={onReveal} className="mt-6 rounded-sm border-zinc-700 bg-transparent">
+          Lihat Jawaban Ideal
+        </Button>
       ) : (
-        <div className="space-y-3">
-          <FeedbackPanel
-            tone="info"
-            title={
-              <>
-                <Sparkles className="h-4 w-4" /> Jawaban ideal
-              </>
-            }
-          >
+        <div className="mt-8 space-y-4">
+          <NoteBox title="Jawaban ideal">
             <Md>{q.ideal_answer}</Md>
-          </FeedbackPanel>
-          <FeedbackPanel
-            tone="info"
-            title={
-              <>
-                <Lightbulb className="h-4 w-4" /> Penjelasan
-              </>
-            }
-          >
+          </NoteBox>
+          <NoteBox title="Penjelasan">
             <Md>{q.explanation}</Md>
-          </FeedbackPanel>
+          </NoteBox>
         </div>
       )}
     </div>
@@ -441,75 +403,22 @@ function EssayView({
 
 // --- Results -----------------------------------------------------------------------------------
 
-const CONFETTI_COLORS = ["#818cf8", "#a78bfa", "#f472b6", "#34d399", "#fbbf24", "#38bdf8"];
-
-/** A one-shot burst of falling paper strips, clipped to the results card. */
-function Confetti() {
-  const [pieces] = useState(() =>
-    Array.from({ length: 56 }, (_, i) => ({
-      id: i,
-      left: Math.random() * 100,
-      width: 6 + Math.random() * 6,
-      height: 10 + Math.random() * 8,
-      delay: Math.random() * 0.35,
-      duration: 1.8 + Math.random() * 1.4,
-      drift: (Math.random() - 0.5) * 160,
-      spin: (Math.random() - 0.5) * 900,
-      color: CONFETTI_COLORS[i % CONFETTI_COLORS.length],
-    }))
-  );
-  return (
-    <div className="pointer-events-none absolute inset-0 overflow-hidden rounded-[inherit]" aria-hidden>
-      {pieces.map((p) => (
-        <motion.span
-          key={p.id}
-          className="absolute -top-4 block rounded-[2px]"
-          style={{ left: `${p.left}%`, width: p.width, height: p.height, backgroundColor: p.color }}
-          initial={{ y: 0, x: 0, rotate: 0, opacity: 1 }}
-          animate={{ y: 560, x: p.drift, rotate: p.spin, opacity: [1, 1, 0] }}
-          transition={{ duration: p.duration, delay: p.delay, ease: [0.2, 0.6, 0.4, 1] }}
-        />
-      ))}
-    </div>
-  );
-}
-
-/** Counts up from 0 to `value`. */
-function CountUp({ value, reduceMotion }: { value: number; reduceMotion: boolean }) {
-  const mv = useMotionValue(reduceMotion ? value : 0);
-  const rounded = useTransform(mv, (v) => Math.round(v));
-  useEffect(() => {
-    if (reduceMotion) return;
-    const controls = animate(mv, value, { duration: 0.9, ease: "easeOut", delay: 0.25 });
-    return () => controls.stop();
-  }, [mv, value, reduceMotion]);
-  return <motion.span>{rounded}</motion.span>;
-}
-
-function verdict(ratio: number): string {
-  if (ratio === 1) return "Perfect score!";
-  if (ratio >= 0.8) return "Great job!";
-  if (ratio >= 0.6) return "Nice work!";
-  if (ratio >= 0.4) return "Getting there. Keep practicing!";
-  return "Keep practicing. You've got this!";
-}
-
 function Results({
   questions,
   type,
+  topic,
   answers,
   drafts,
   requested,
-  reduceMotion,
   onRetry,
   onNewQuiz,
 }: {
   questions: QuizQuestion[];
   type: QuizType;
+  topic: string;
   answers: Record<number, number>;
   drafts: Record<number, string>;
   requested: number;
-  reduceMotion: boolean;
   onRetry: () => void;
   onNewQuiz: () => void;
 }) {
@@ -517,115 +426,102 @@ function Results({
   const trueFalse = type === "tf";
   const total = questions.length;
   const score = questions.filter((q, i) => !isEssay(q) && answers[i] === q.correct_answer_index).length;
-  const ratio = total ? score / total : 0;
-  const celebrate = !reduceMotion && (essay || ratio >= 0.6);
+  const written = questions.filter((_, i) => drafts[i]?.trim()).length;
 
   return (
-    <div className="space-y-5">
-      <GlassCard className="overflow-hidden px-6 py-10 text-center sm:px-10 sm:py-14">
-        {celebrate && <Confetti />}
-        {/* Glow behind the score */}
-        <div
-          aria-hidden
-          className="pointer-events-none absolute left-1/2 top-1/2 h-56 w-56 -translate-x-1/2 -translate-y-1/2 rounded-full bg-gradient-to-br from-indigo-500/40 via-violet-500/30 to-fuchsia-500/30 blur-3xl"
-        />
-        <div className="relative">
-          <motion.div
-            initial={{ scale: 0, rotate: -20 }}
-            animate={{ scale: 1, rotate: 0 }}
-            transition={BOUNCY}
-            className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-gradient-to-br from-amber-300 to-orange-500 text-amber-950 shadow-lg shadow-orange-500/40"
-          >
-            <Trophy className="h-7 w-7" />
-          </motion.div>
-          <p className="font-mono text-xs font-medium uppercase tracking-[0.25em] text-zinc-400">
-            {essay ? "Essay questions done" : "Your score"}
+    <div>
+      <div className="border-b border-zinc-800 pb-10">
+        <Eyebrow className="mb-6">Results · {TYPE_LABELS[type]}</Eyebrow>
+        {essay ? (
+          <p className="font-serif text-6xl tracking-tight text-zinc-50">
+            Answered: <span className="tabular-nums">{written}/{total}</span>
           </p>
-          <motion.p
-            initial={{ scale: 0.4, opacity: 0 }}
-            animate={{ scale: 1, opacity: 1 }}
-            transition={{ ...BOUNCY, delay: 0.1 }}
-            className="mt-2 bg-gradient-to-br from-white via-indigo-100 to-fuchsia-300 bg-clip-text text-7xl font-black tabular-nums tracking-tight text-transparent drop-shadow-[0_0_28px_rgba(129,140,248,0.55)] sm:text-8xl"
-          >
-            <CountUp value={essay ? total : score} reduceMotion={reduceMotion} />
-            {!essay && <span className="text-zinc-500/80">/{total}</span>}
-          </motion.p>
-          <motion.p
-            initial={{ opacity: 0, y: 8 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ ...SPRING, delay: 0.5 }}
-            className="mt-3 text-lg font-semibold text-zinc-100"
-          >
-            {essay ? "Compare your answers with the ideal ones anytime." : verdict(ratio)}
-          </motion.p>
-          {!essay && (
-            <p className="mt-1 text-sm text-zinc-400">{Math.round(ratio * 100)}% accuracy</p>
-          )}
-          {total < requested && (
-            <p className="mt-3 text-sm text-amber-300/90">
-              Only {total} of {requested} questions could be generated from the matching documents.
-            </p>
-          )}
-          <div className="mt-8 flex flex-col justify-center gap-3 sm:flex-row">
-            <PrimaryButton onClick={onRetry}>
-              <RotateCcw /> Coba Lagi
-            </PrimaryButton>
-            <GhostButton onClick={onNewQuiz}>
-              <Plus /> New quiz
-            </GhostButton>
-          </div>
+        ) : (
+          <p className="font-serif text-6xl tracking-tight text-zinc-50">
+            Score: <span className="tabular-nums">{score}/{total}</span>
+          </p>
+        )}
+        <p className="mt-4 max-w-xl text-sm text-zinc-400">
+          {essay
+            ? "Essay answers are not graded. Compare them with the ideal answers below."
+            : `${Math.round((total ? score / total : 0) * 100)}% correct`}
+          <span className="text-zinc-600"> · </span>
+          <span className="text-zinc-500">{topic}</span>
+        </p>
+        {total < requested && (
+          <p className="mt-2 text-sm text-amber-400">
+            Only {total} of {requested} questions could be generated from the matching documents.
+          </p>
+        )}
+        <div className="mt-8 flex flex-wrap gap-3">
+          <Button variant="outline" onClick={onRetry} className="rounded-sm border-zinc-700 bg-transparent">
+            <RotateCcw /> Play Again
+          </Button>
+          <Button variant="ghost" onClick={onNewQuiz} className="rounded-sm">
+            Start New Quiz <ArrowRight />
+          </Button>
         </div>
-      </GlassCard>
+      </div>
 
-      <ol className="space-y-2">
-        {questions.map((q, i) => {
-          const correct = !isEssay(q) && answers[i] === q.correct_answer_index;
-          return (
-            <motion.li
-              key={i}
-              initial={{ opacity: 0, x: -12 }}
-              animate={{ opacity: 1, x: 0 }}
-              transition={{ ...SPRING, delay: 0.6 + i * 0.05 }}
-              className="flex gap-3 rounded-2xl border border-white/[0.06] bg-white/[0.025] px-4 py-3 text-sm backdrop-blur-sm"
-            >
-              <span
-                className={cn(
-                  "mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-lg",
-                  isEssay(q)
-                    ? "bg-indigo-500/20 text-indigo-300"
-                    : correct
-                      ? "bg-emerald-500/20 text-emerald-300"
-                      : "bg-rose-500/20 text-rose-300"
-                )}
-              >
-                {isEssay(q) ? (
-                  <PenLine className="h-3.5 w-3.5" />
-                ) : correct ? (
-                  <Check className="h-3.5 w-3.5" strokeWidth={3} />
-                ) : (
-                  <X className="h-3.5 w-3.5" strokeWidth={3} />
-                )}
-              </span>
-              <div className="min-w-0 flex-1 space-y-1">
-                <p className="text-zinc-200">
-                  <span className="mr-1.5 tabular-nums text-zinc-500">{i + 1}.</span>
+      <Table className="mt-6">
+        <TableHeader>
+          <TableRow className="border-zinc-800 hover:bg-transparent">
+            <TableHead className="w-16 px-0 font-mono text-[11px] uppercase tracking-[0.18em]">Status</TableHead>
+            <TableHead className="font-mono text-[11px] uppercase tracking-[0.18em]">Question</TableHead>
+            <TableHead className="w-[32%] font-mono text-[11px] uppercase tracking-[0.18em]">
+              Your answer
+            </TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {questions.map((q, i) => {
+            const correct = !isEssay(q) && answers[i] === q.correct_answer_index;
+            return (
+              <TableRow key={i} className="border-zinc-800 align-top hover:bg-zinc-900/40">
+                <TableCell className="px-0 py-4">
+                  {isEssay(q) ? (
+                    <Minus className="h-4 w-4 text-zinc-500" aria-label="Not graded" />
+                  ) : correct ? (
+                    <Check className="h-4 w-4 text-emerald-400" aria-label="Correct" />
+                  ) : (
+                    <X className="h-4 w-4 text-rose-400" aria-label="Incorrect" />
+                  )}
+                </TableCell>
+                <TableCell className="py-4 font-serif text-base leading-snug text-zinc-200">
+                  <span className="mr-2 font-sans text-xs tabular-nums text-zinc-600">{i + 1}</span>
                   <Md inline>{q.question}</Md>
-                </p>
-                {isEssay(q) ? (
-                  <p className="text-xs text-zinc-500">{drafts[i]?.trim() ? "Answer written" : "No answer written"}</p>
-                ) : (
-                  !correct && (
-                    <p className="text-xs text-zinc-500">
-                      Your answer: {answerName(q, answers[i], trueFalse)} · Correct:{" "}
-                      {answerName(q, q.correct_answer_index, trueFalse)}
-                    </p>
-                  )
-                )}
-              </div>
-            </motion.li>
-          );
-        })}
-      </ol>
+                </TableCell>
+                <TableCell className="py-4 text-sm text-zinc-300">
+                  {isEssay(q) ? (
+                    drafts[i]?.trim() ? (
+                      <span className="line-clamp-3 text-zinc-400">{drafts[i]}</span>
+                    ) : (
+                      <span className="text-zinc-600">No answer</span>
+                    )
+                  ) : (
+                    <>
+                      <span className={correct ? "text-zinc-200" : "text-rose-400"}>
+                        {answers[i] !== undefined ? <Md inline>{q.options[answers[i]]}</Md> : "No answer"}
+                      </span>
+                      {!correct && (
+                        <span className="mt-1 block text-xs text-zinc-500">
+                          Correct: {answerName(q, q.correct_answer_index, trueFalse)}
+                          {!trueFalse && (
+                            <>
+                              {" "}
+                              (<Md inline>{q.options[q.correct_answer_index]}</Md>)
+                            </>
+                          )}
+                        </span>
+                      )}
+                    </>
+                  )}
+                </TableCell>
+              </TableRow>
+            );
+          })}
+        </TableBody>
+      </Table>
     </div>
   );
 }
@@ -889,7 +785,7 @@ export default function Quiz() {
     setError(null);
   }
 
-  // Keyboard play: 1-4 / A-D to answer, Enter to continue. Ignored while typing (essay, topic).
+  // Keyboard: 1-4 / A-D to answer, Enter to continue. Ignored while typing (essay, topic).
   useEffect(() => {
     if (!session || !q || showResults) return;
     const onKey = (e: KeyboardEvent) => {
@@ -915,220 +811,252 @@ export default function Quiz() {
     return () => window.removeEventListener("keydown", onKey);
   });
 
-  // Consecutive correct answers up to the current question (choice quizzes only).
-  let streak = 0;
-  for (let i = answers[current] !== undefined ? current : current - 1; i >= 0; i--) {
-    const x = questionQueue[i];
-    if (!x || isEssay(x) || answers[i] !== x.correct_answer_index) break;
-    streak++;
-  }
   const correctSoFar = questionQueue.filter((x, i) => !isEssay(x) && answers[i] === x.correct_answer_index).length;
-
   const screen = !session || !q ? "lobby" : showResults ? `results-${generation}` : `quiz-${generation}`;
+  const playing = session !== null && q !== undefined && !showResults;
+  const pad = (n: number) => String(n).padStart(2, "0");
   const keysHint = session?.type === "tf" ? "1–2" : "1–4";
+  const motionProps = reduceMotion ? { initial: false as const } : {};
 
   return (
-    <div className="relative isolate">
-      {/* Ambient glow behind the game area */}
-      <div
-        aria-hidden
-        className="pointer-events-none absolute -top-16 left-1/2 -z-10 h-72 w-full max-w-xl -translate-x-1/2 rounded-full bg-gradient-to-r from-indigo-600/25 via-violet-600/20 to-fuchsia-600/20 blur-3xl"
-      />
+    <div>
+      {/* 2px progress rule pinned to the top edge of the viewport while playing. */}
+      {playing && (
+        <div
+          className="fixed inset-x-0 top-0 z-[60] h-[2px] bg-zinc-900"
+          role="progressbar"
+          aria-label="Quiz progress"
+          aria-valuemin={0}
+          aria-valuemax={total}
+          aria-valuenow={current + 1}
+        >
+          {/* Questions already buffered */}
+          <motion.div
+            className="absolute inset-y-0 left-0 bg-zinc-700"
+            initial={false}
+            animate={{ width: `${(questionQueue.length / total) * 100}%` }}
+            transition={{ duration: 0.4, ease: EASE }}
+          />
+          <motion.div
+            className="absolute inset-y-0 left-0 bg-zinc-50"
+            initial={false}
+            animate={{ width: `${((current + 1) / total) * 100}%` }}
+            transition={{ duration: 0.4, ease: EASE }}
+          />
+        </div>
+      )}
 
       <AnimatePresence mode="wait" initial={false}>
         {screen === "lobby" ? (
-          <motion.section key="lobby" variants={SCREEN} initial="enter" animate="center" exit="exit">
-            <GlassCard className="px-6 py-10 sm:px-10 sm:py-12">
-              <div className="mx-auto max-w-xl text-center">
-                <motion.div
-                  initial={{ scale: 0, rotate: -15 }}
-                  animate={{ scale: 1, rotate: 0 }}
-                  transition={BOUNCY}
-                  className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-gradient-to-br from-indigo-500 via-violet-500 to-fuchsia-500 shadow-lg shadow-violet-500/40"
-                >
-                  <GraduationCap className="h-7 w-7 text-white" />
-                </motion.div>
-                <h2 className="mt-5 bg-gradient-to-br from-white to-indigo-200 bg-clip-text text-3xl font-bold tracking-tight text-transparent sm:text-4xl">
-                  Quiz Mode
-                </h2>
-                <p className="mt-2 text-balance text-zinc-400">
-                  Turn your documents into a quick game. Questions are written from what you ingested, {BATCH_SIZE} at
-                  a time, while you play.
-                </p>
+          <motion.section
+            key="lobby"
+            variants={SCREEN}
+            initial="enter"
+            animate="center"
+            exit="exit"
+            {...motionProps}
+            className="relative isolate overflow-hidden border border-zinc-800 bg-zinc-950"
+          >
+            {/* Texture: a faint 40px grid that fades out from the top-left, plus 5% noise. */}
+            <div
+              aria-hidden
+              className="pointer-events-none absolute inset-0 -z-10 bg-[linear-gradient(to_right,rgb(39_39_42/0.5)_1px,transparent_1px),linear-gradient(to_bottom,rgb(39_39_42/0.5)_1px,transparent_1px)] bg-[size:40px_40px] [mask-image:radial-gradient(ellipse_90%_80%_at_0%_0%,#000_35%,transparent_100%)]"
+            />
+            <div
+              aria-hidden
+              className="pointer-events-none absolute inset-0 -z-10 opacity-[0.05]"
+              style={{ backgroundImage: NOISE_URI }}
+            />
+            <CornerMarks />
+
+            <div className="grid md:grid-cols-2">
+              {/* Left: title and facts */}
+              <div className="flex flex-col gap-12 p-8 sm:p-10 lg:p-14">
+                <div className="flex flex-1 flex-col justify-center">
+                  <p className="mb-8 flex items-center gap-3 font-mono text-xs uppercase tracking-widest text-zinc-500">
+                    <span>Quiz Mode</span>
+                    <span aria-hidden className="h-px w-8 bg-zinc-700" />
+                    <span>RAG</span>
+                  </p>
+                  <h2 className="font-serif text-5xl font-normal leading-[1.02] tracking-tight text-zinc-50 lg:text-6xl">
+                    Document
+                    <br />
+                    Assessment
+                    {/* Accent: an amber square in place of the full stop. */}
+                    <span aria-hidden className="ml-1.5 inline-block h-[0.17em] w-[0.17em] bg-amber-400" />
+                  </h2>
+                  <p className="mt-6 max-w-sm text-base leading-relaxed text-zinc-400">
+                    Questions are written from the documents you ingested, grounded in their text, and checked as you
+                    answer.
+                  </p>
+                </div>
+                <dl className="max-w-sm border-t border-zinc-800 text-sm">
+                  {[
+                    ["Source", "Your ingested documents"],
+                    ["Generation", `${BATCH_SIZE} questions at a time`],
+                    ["Keys", "1–4 to answer, Enter to continue"],
+                  ].map(([term, desc]) => (
+                    <div key={term} className="flex items-baseline justify-between gap-6 border-b border-zinc-800 py-3">
+                      <dt className="font-mono text-[11px] uppercase tracking-[0.18em] text-zinc-500">{term}</dt>
+                      <dd className="text-right text-zinc-300">{desc}</dd>
+                    </div>
+                  ))}
+                </dl>
               </div>
 
-              <form onSubmit={generate} className="mx-auto mt-8 max-w-xl space-y-3">
-                <Input
-                  value={topic}
-                  onChange={(e) => setTopic(e.target.value)}
-                  placeholder="e.g. Buatkan kuis tentang sejarah AI"
-                  maxLength={MAX_TOPIC_CHARS}
-                  disabled={starting}
-                  aria-label="Quiz topic"
-                  className="h-14 rounded-2xl border-2 border-white/10 bg-white/[0.04] px-5 text-base text-zinc-100 placeholder:text-zinc-500 focus-visible:border-indigo-400/60 focus-visible:ring-0 md:text-lg"
-                />
-                <div className="grid grid-cols-2 gap-3">
-                  <Select
-                    value={String(count)}
-                    onValueChange={(v) => {
-                      const n = Number(v);
-                      if (isQuizCount(n)) setCount(n);
-                    }}
-                    disabled={starting}
-                  >
-                    <SelectTrigger
-                      aria-label="Jumlah soal"
-                      className="h-12 rounded-2xl border-2 border-white/10 bg-white/[0.04] px-4 text-sm"
+              {/* Right: the form, set off by a single vertical rule */}
+              <form
+                onSubmit={generate}
+                className="space-y-11 border-t border-zinc-800 bg-zinc-950/60 p-8 sm:p-10 md:border-l md:border-t-0 lg:p-14"
+              >
+                <div>
+                  <div className="relative">
+                    <input
+                      id="quiz-topic"
+                      value={topic}
+                      onChange={(e) => setTopic(e.target.value)}
+                      placeholder=" "
+                      maxLength={MAX_TOPIC_CHARS}
+                      disabled={starting}
+                      autoComplete="off"
+                      className="peer block w-full appearance-none rounded-none border-0 border-b border-zinc-700 bg-transparent px-0 pb-2.5 pt-7 text-lg text-zinc-50 outline-none transition-colors focus:border-zinc-50 focus:outline-none focus:ring-0 focus-visible:outline-none disabled:text-zinc-500"
+                    />
+                    {/* Focus: a bright rule sweeps in from the left over the bottom border. */}
+                    <span
+                      aria-hidden
+                      className="pointer-events-none absolute inset-x-0 bottom-0 h-px origin-left scale-x-0 bg-zinc-50 transition-transform duration-300 ease-out peer-focus:scale-x-100"
+                    />
+                    {/* Floating label: sits in the field when empty, moves up as a caption on focus or input. */}
+                    <label
+                      htmlFor="quiz-topic"
+                      className="pointer-events-none absolute left-0 top-7 text-lg text-zinc-500 transition-all duration-200 peer-focus:top-0 peer-focus:font-mono peer-focus:text-[11px] peer-focus:uppercase peer-focus:tracking-[0.18em] peer-focus:text-zinc-300 peer-[:not(:placeholder-shown)]:top-0 peer-[:not(:placeholder-shown)]:font-mono peer-[:not(:placeholder-shown)]:text-[11px] peer-[:not(:placeholder-shown)]:uppercase peer-[:not(:placeholder-shown)]:tracking-[0.18em] peer-[:not(:placeholder-shown)]:text-zinc-300"
                     >
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {QUIZ_COUNTS.map((n) => (
-                        <SelectItem key={n} value={String(n)}>
-                          {n} soal
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                  <Select
-                    value={type}
-                    onValueChange={(v) => {
-                      if (isQuizType(v)) setType(v);
-                    }}
-                    disabled={starting}
-                  >
-                    <SelectTrigger
-                      aria-label="Tipe kuis"
-                      className="h-12 rounded-2xl border-2 border-white/10 bg-white/[0.04] px-4 text-sm"
-                    >
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {(Object.keys(TYPE_LABELS) as QuizType[]).map((t) => (
-                        <SelectItem key={t} value={t}>
-                          {TYPE_LABELS[t]}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
+                      Topic
+                    </label>
+                  </div>
+                  <div className="mt-2.5 flex items-baseline justify-between gap-4 text-xs">
+                    <span className="text-zinc-600">e.g. Buatkan kuis tentang sejarah AI</span>
+                    <span className="font-mono tabular-nums text-zinc-600">
+                      {topic.length}/{MAX_TOPIC_CHARS}
+                    </span>
+                  </div>
                 </div>
-                <PrimaryButton type="submit" disabled={starting || !topic.trim()} className="h-14 w-full text-base">
-                  {starting ? (
-                    <>
-                      <LoaderCircle className="animate-spin" /> Writing your first questions…
-                    </>
-                  ) : (
-                    <>
-                      <Sparkles /> Generate quiz
-                    </>
-                  )}
-                </PrimaryButton>
-                <AnimatePresence>
-                  {error && (
-                    <motion.p
-                      role="alert"
-                      initial={{ opacity: 0, y: -6 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      exit={{ opacity: 0 }}
-                      transition={SPRING}
-                      className="flex items-start gap-2 rounded-2xl border border-rose-400/30 bg-rose-500/[0.07] px-4 py-3 text-sm text-rose-300"
+
+                <ToggleGroup<QuizCount>
+                  label="Questions"
+                  value={count}
+                  options={QUIZ_COUNTS}
+                  format={(n) => `${n} soal`}
+                  disabled={starting}
+                  onChange={setCount}
+                />
+                <ToggleGroup<QuizType>
+                  label="Type"
+                  value={type}
+                  options={QUIZ_TYPES}
+                  format={(t) => TYPE_LABELS[t]}
+                  disabled={starting}
+                  onChange={setType}
+                />
+
+                <div className="space-y-4 border-t border-zinc-800 pt-8">
+                  <div className="flex flex-wrap items-center gap-x-5 gap-y-3">
+                    {/* Outlined at rest; lights up solid white on hover while the arrow nudges right. */}
+                    <button
+                      type="submit"
+                      disabled={starting || !topic.trim()}
+                      className="group inline-flex h-12 items-center gap-3 rounded-sm border border-zinc-700 bg-zinc-900/70 pl-5 pr-4 text-sm font-medium text-zinc-100 transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400 focus-visible:ring-offset-2 focus-visible:ring-offset-zinc-950 enabled:hover:border-zinc-50 enabled:hover:bg-zinc-50 enabled:hover:text-zinc-900 disabled:cursor-not-allowed disabled:border-zinc-800 disabled:bg-transparent disabled:text-zinc-600"
                     >
+                      {starting ? (
+                        <>
+                          Writing questions <LoaderCircle className="h-4 w-4 animate-spin" />
+                        </>
+                      ) : (
+                        <>
+                          Start quiz
+                          <ArrowRight className="h-4 w-4 transition-transform duration-200 ease-out group-enabled:group-hover:translate-x-1" />
+                        </>
+                      )}
+                    </button>
+                    <span className="hidden font-mono text-[11px] text-zinc-600 sm:inline">
+                      or press{" "}
+                      <kbd className="rounded-sm border border-zinc-800 bg-zinc-900 px-1.5 py-0.5 text-zinc-400">
+                        Enter
+                      </kbd>
+                    </span>
+                  </div>
+                  {error && (
+                    <p role="alert" className="flex items-start gap-2 text-sm text-rose-400">
                       <CircleAlert className="mt-0.5 h-4 w-4 shrink-0" />
                       {error}
-                    </motion.p>
+                    </p>
                   )}
-                </AnimatePresence>
+                </div>
               </form>
-            </GlassCard>
+            </div>
           </motion.section>
         ) : showResults && session ? (
-          <motion.section key={screen} variants={SCREEN} initial="enter" animate="center" exit="exit">
+          <motion.section
+            key={screen}
+            variants={SCREEN}
+            initial="enter"
+            animate="center"
+            exit="exit"
+            {...motionProps}
+            className="mx-auto max-w-3xl"
+          >
             <Results
               questions={questionQueue}
               type={session.type}
+              topic={session.topic}
               answers={answers}
               drafts={drafts}
               requested={session.total}
-              reduceMotion={reduceMotion}
               onRetry={retry}
               onNewQuiz={newQuiz}
             />
           </motion.section>
         ) : session && q ? (
-          <motion.section key={screen} variants={SCREEN} initial="enter" animate="center" exit="exit" className="space-y-5">
-            {/* HUD: position, streak, score, gradient progress */}
-            <div className="space-y-3">
-              <div className="flex items-center justify-between gap-3">
-                <p className="text-sm" aria-live="polite">
-                  <span className="font-semibold tabular-nums text-zinc-100">Question {current + 1}</span>{" "}
-                  <span className="tabular-nums text-zinc-500">of {total}</span>
-                </p>
-                <div className="flex items-center gap-2">
-                  {streak >= 2 && (
-                    <motion.span
-                      key={streak}
-                      initial={{ scale: 1.5 }}
-                      animate={{ scale: 1 }}
-                      transition={BOUNCY}
-                      title={`${streak} correct in a row`}
-                      className="inline-flex items-center gap-1 rounded-full border border-orange-400/30 bg-orange-500/15 px-2.5 py-1 text-xs font-semibold tabular-nums text-orange-300"
-                    >
-                      <Flame className="h-3.5 w-3.5" /> {streak}
-                    </motion.span>
-                  )}
-                  {session.type !== "essay" && (
-                    <span
-                      title="Correct answers"
-                      className="inline-flex items-center gap-1 rounded-full border border-emerald-400/25 bg-emerald-500/10 px-2.5 py-1 text-xs font-semibold tabular-nums text-emerald-300"
-                    >
-                      <Check className="h-3.5 w-3.5" strokeWidth={3} /> {correctSoFar}
-                    </span>
-                  )}
-                  <span className="hidden rounded-full border border-white/10 bg-white/[0.04] px-2.5 py-1 text-xs text-zinc-400 sm:inline">
-                    {TYPE_LABELS[session.type]}
-                  </span>
-                  <motion.button
-                    type="button"
-                    onClick={newQuiz}
-                    whileTap={{ scale: 0.9 }}
-                    aria-label="Quit and start a new quiz"
-                    title="New quiz"
-                    className="flex h-8 w-8 items-center justify-center rounded-full text-zinc-500 transition-colors hover:bg-white/[0.06] hover:text-zinc-200"
-                  >
-                    <X className="h-4 w-4" />
-                  </motion.button>
-                </div>
+          <motion.section
+            key={screen}
+            variants={SCREEN}
+            initial="enter"
+            animate="center"
+            exit="exit"
+            {...motionProps}
+            className="mx-auto max-w-3xl"
+          >
+            <header className="mb-12 flex items-baseline justify-between gap-4 border-b border-zinc-800 pb-4">
+              <Eyebrow className="text-zinc-300" >
+                <span aria-live="polite">
+                  Question {pad(current + 1)} <span className="text-zinc-600">/ {pad(total)}</span>
+                </span>
+              </Eyebrow>
+              <div className="flex items-baseline gap-5">
+                <Eyebrow className="hidden sm:block">
+                  {TYPE_LABELS[session.type]}
+                  {session.type !== "essay" && ` · ${correctSoFar} correct`}
+                </Eyebrow>
+                <button
+                  type="button"
+                  onClick={newQuiz}
+                  className="text-xs text-zinc-500 underline-offset-4 transition-colors hover:text-zinc-200 hover:underline focus-visible:text-zinc-200 focus-visible:underline focus-visible:outline-none"
+                >
+                  Quit
+                </button>
               </div>
-              {/* Light layer: questions already in the buffer. Gradient: progress through the quiz. */}
-              <div
-                className="relative h-2.5 overflow-hidden rounded-full bg-white/[0.06] ring-1 ring-white/5"
-                role="progressbar"
-                aria-valuemin={0}
-                aria-valuemax={total}
-                aria-valuenow={current + 1}
-                aria-label="Quiz progress"
-              >
-                <motion.div
-                  className="absolute inset-y-0 left-0 rounded-full bg-white/10"
-                  initial={false}
-                  animate={{ width: `${(questionQueue.length / total) * 100}%` }}
-                  transition={SPRING}
-                />
-                <motion.div
-                  className="absolute inset-y-0 left-0 rounded-full bg-gradient-to-r from-indigo-500 via-violet-500 to-fuchsia-500 shadow-[0_0_14px_rgba(217,70,239,0.55)]"
-                  initial={false}
-                  animate={{ width: `${((current + 1) / total) * 100}%` }}
-                  transition={{ type: "spring", stiffness: 120, damping: 18 }}
-                />
-              </div>
-              <p className="truncate text-xs text-zinc-500" title={session.topic}>
-                {session.topic}
-              </p>
-            </div>
+            </header>
 
-            {/* One question per screen; slides spring in from the right. */}
+            {/* One question per screen; slides move in from the right. */}
             <AnimatePresence mode="wait" initial={false}>
-              <motion.div key={`q-${generation}-${current}`} variants={SLIDE} initial="enter" animate="center" exit="exit">
+              <motion.div
+                key={`q-${generation}-${current}`}
+                variants={SLIDE}
+                initial="enter"
+                animate="center"
+                exit="exit"
+                {...motionProps}
+              >
                 {isEssay(q) ? (
                   <EssayView
                     q={q}
@@ -1144,73 +1072,68 @@ export default function Quiz() {
                     number={current + 1}
                     trueFalse={session.type === "tf"}
                     picked={answers[current]}
-                    reduceMotion={reduceMotion}
                     onPick={pick}
                   />
                 )}
               </motion.div>
             </AnimatePresence>
 
-            <div className="flex flex-col-reverse items-stretch gap-3 sm:flex-row sm:items-center sm:justify-between">
-              <p className="min-h-5 text-sm">
+            <footer className="mt-12 flex flex-col-reverse gap-4 border-t border-zinc-800 pt-6 sm:flex-row sm:items-center sm:justify-between">
+              <p className="min-h-5 text-xs">
                 {exhausted && isLast ? (
-                  <span className="text-amber-300/90">No more distinct questions in the documents. This is the last one.</span>
+                  <span className="text-amber-400">No more distinct questions in the documents. This is the last one.</span>
                 ) : !answered ? (
                   <span className="text-zinc-500">
-                    {isEssay(q) ? "Reveal the ideal answer to continue." : `Pick an answer, or press ${keysHint}.`}
+                    {isEssay(q) ? "Reveal the ideal answer to continue." : `Choose an answer, or press ${keysHint}.`}
                   </span>
                 ) : (
                   <span className="hidden text-zinc-500 sm:inline">Press Enter to continue.</span>
                 )}
               </p>
               {waitingForBatch && bgError && !fetchingMore ? (
-                <PrimaryButton onClick={retryNow}>
+                <SolidButton onClick={retryNow}>
                   <RotateCcw /> Retry loading
-                </PrimaryButton>
+                </SolidButton>
               ) : (
-                <PrimaryButton onClick={goNext} disabled={!answered || waitingForBatch}>
+                <SolidButton onClick={goNext} disabled={!answered || waitingForBatch}>
                   {waitingForBatch ? (
                     <>
                       <LoaderCircle className="animate-spin" /> Generating next question…
                     </>
                   ) : isLast ? (
                     <>
-                      <Trophy /> See Results
+                      See Results <ArrowRight />
                     </>
                   ) : (
                     <>
                       Next Question <ArrowRight />
                     </>
                   )}
-                </PrimaryButton>
+                </SolidButton>
               )}
-            </div>
+            </footer>
           </motion.section>
         ) : null}
       </AnimatePresence>
 
-      {/* Background-fetch status: a small corner pill that never blocks the current question. */}
+      {/* Background-fetch status: a small corner note that never blocks the current question. */}
       <AnimatePresence>
         {session && (fetchingMore || bgError) && (
           <motion.div
             key={fetchingMore ? "fetching" : "error"}
-            initial={{ opacity: 0, y: 12, scale: 0.9 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: 12, scale: 0.9 }}
-            transition={SPRING}
+            initial={{ opacity: 0, y: 6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: 6 }}
+            transition={{ duration: 0.2, ease: EASE }}
             role="status"
             className={cn(
-              "fixed bottom-4 right-4 z-50 flex max-w-xs items-center gap-2 rounded-full border px-3.5 py-2 text-xs shadow-xl backdrop-blur-xl",
-              fetchingMore
-                ? "border-white/10 bg-zinc-900/80 text-zinc-300"
-                : bgError?.retrying
-                  ? "border-amber-400/40 bg-zinc-900/85 text-amber-300"
-                  : "border-rose-400/40 bg-zinc-900/85 text-rose-300"
+              "fixed bottom-4 right-4 z-50 flex max-w-xs items-center gap-2 rounded-sm border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs shadow-sm",
+              fetchingMore ? "text-zinc-400" : bgError?.retrying ? "text-amber-400" : "text-rose-400"
             )}
           >
             {fetchingMore ? (
               <>
-                <LoaderCircle className="h-3.5 w-3.5 shrink-0 animate-spin text-indigo-300" /> Fetching next batch…
+                <LoaderCircle className="h-3.5 w-3.5 shrink-0 animate-spin" /> Fetching next batch…
               </>
             ) : bgError?.retrying ? (
               <>
@@ -1225,7 +1148,11 @@ export default function Quiz() {
                 <span className="truncate" title={bgError?.message}>
                   Couldn&apos;t load more questions.
                 </span>
-                <button type="button" onClick={retryNow} className="shrink-0 font-semibold underline underline-offset-2">
+                <button
+                  type="button"
+                  onClick={retryNow}
+                  className="shrink-0 font-medium text-zinc-200 underline underline-offset-2"
+                >
                   Retry
                 </button>
               </>

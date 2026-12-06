@@ -75,18 +75,21 @@ Next.js 14 App Router app with a single page (`app/page.tsx`) holding four Radix
 
 **Quiz UI (`components/Quiz.tsx`).**
 - "Generate quiz" waits for the first batch only. Questions live in `questionQueue`.
-- A prefetch `useEffect` fetches the next batch in the background whenever fewer than `PREFETCH_BELOW` = 2 questions are buffered after the current one. A small corner pill shows "Fetching next batch…" and never blocks the question.
+- A prefetch `useEffect` fetches the next batch in the background whenever fewer than `PREFETCH_BELOW` = 2 questions are buffered after the current one. A small corner note shows "Fetching next batch…" and never blocks the question.
 - Next is instant when the next question is buffered. If the user outruns the prefetch, the button shows "Generating next question…" until the batch arrives. It is enabled once the current question is answered (or, for essays, the ideal answer revealed).
-- A failed background fetch is retried automatically `MAX_AUTO_RETRIES` = 2 times (10 s × attempt after a 429, 3 s × attempt otherwise), with an amber pill. After that, a red pill and the Next button offer a manual Retry. Buffered questions stay answerable throughout.
-- On the last question (or the last one buffered when `exhausted`) the button becomes "See Results". The results screen shows a large counted-up score, a glow, confetti at 60% or more, and a per-question review. "Coba Lagi" restarts with the questions already loaded, without new API calls; "New quiz" (or the X in the HUD) returns to the lobby.
+- A failed background fetch is retried automatically `MAX_AUTO_RETRIES` = 2 times (10 s × attempt after a 429, 3 s × attempt otherwise), with an amber note. After that, a red note and the Next button offer a manual Retry. Buffered questions stay answerable throughout.
+- On the last question (or the last one buffered when `exhausted`) the button becomes "See Results". The results screen shows the score and a review table. "Play Again" restarts with the questions already loaded, without new API calls; "Start New Quiz" (or Quit during play) returns to the lobby.
 - The topic, type and count are frozen in `session` when a quiz starts. `generationRef` drops late responses from a previous quiz.
 - The file is split into a logic block (`Session` through `retry()`: fetching, buffer, prefetch, retries) and a render layer. A visual change should not need to touch the logic block.
-- Game-style render layer:
-  - Screens: lobby, quiz, results.
-  - One question per screen on a glass card with a gradient border (`GlassCard`). The HUD shows the gradient progress bar, a streak and the score.
-  - Answers are big buttons: emerald when correct, rose plus a shake when wrong, and the right one lights up.
-  - Keyboard: 1–4 / A–D to answer, Enter to continue.
-  - framer-motion springs for slides (`AnimatePresence mode="wait"`), buttons and feedback. Shake and confetti are skipped when `useReducedMotion()` is set.
+- Editorial / Swiss render layer. These are deliberate rules; keep them:
+  - No decorative gradients, no glow (`blur-*`, colored `shadow-[0_0…]`), no `Card` wrappers. Separate with whitespace and `border-zinc-800` rules. The one `linear-gradient` is the lobby's grid pattern (1px lines), not a color fade.
+  - Left-aligned text. Solid colors: white `zinc-50` primary actions with `rounded-sm`; emerald/rose only for right/wrong; amber only as the lobby's small accent (title square, toggle checks).
+  - `font-serif` (Lora, from `next/font` in `app/layout.tsx`) for the lobby title, questions, the results score and the review table's questions. `font-sans` (Inter) for UI.
+  - Width: the Quiz tab container in `app/page.tsx` is `max-w-5xl` so the lobby columns fit the serif title (at `lg:text-6xl`, "Assessment" is about 330px wide). The play and results screens narrow themselves to `max-w-3xl`.
+  - Lobby: a thin-bordered frame with corner marks, a faint 40px grid (masked to fade out) and 5% SVG noise (`NOISE_URI`). Two columns split by one vertical rule: mono eyebrow, serif title ending in an amber square, and facts | the form. The topic is an underline-only input with a floating label and a bright rule that sweeps in on focus. Count and type are toggle groups (hover draws the underline from the left; the active one gets an amber check), not dropdowns. Start is outlined and turns solid white on hover while its arrow nudges right.
+  - Play: a 2px progress rule fixed at the top of the viewport, and a large serif question. Answers are a vertical list split by rules. Hover shows a 2px white left rule and a white letter; correct turns emerald, a wrong pick rose. The explanation sits in a thin-bordered box.
+  - Results: "Score: x/y" in serif and a shadcn `Table` review (status, question, your answer). Actions are outline/ghost buttons.
+  - Motion is short tweens only (no springs, bounces or confetti), disabled under `useReducedMotion()`. Keyboard: 1–4 / A–D to answer, Enter to continue.
 - Answers are plain buttons, not Radix RadioGroup: RadioGroup selects an option as soon as arrow keys move focus to it, which would lock in an answer.
 
 **Eval (`POST /api/eval`).** Runs every question in `scripts/eval-dataset.json` through retrieve and answer, then asks the Groq judge (JSON mode, temperature 0) for faithfulness and relevance scores between 0 and 1.
@@ -103,7 +106,7 @@ Next.js 14 App Router app with a single page (`app/page.tsx`) holding four Radix
   - Tailwind **v3** with `shadcn@2.3.0`, the last CLI that supports v3. Newer shadcn versions emit oklch/v4 CSS. Theme variables in `app/globals.css` are HSL channels consumed as `hsl(var(--x))`.
   - `tailwind-merge` stays on v2.
   - `lucide-react` v1 icon names are used (`LoaderCircle`, `CircleCheck`, `CircleAlert`).
-- The project is dark-only: `<html class="dark">`, zinc surfaces and indigo accents.
+- The project is dark-only: `<html class="dark">`, zinc surfaces and indigo accents (the Quiz tab uses white/zinc only). Fonts: Inter (`--font-sans`) and Lora (`--font-serif`), both via `next/font/google` in `app/layout.tsx`, so `next build` needs network access to fetch them.
 
 ## Conventions
 

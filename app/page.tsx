@@ -47,7 +47,8 @@ export default function Home() {
         <Chat />
       </TabsContent>
       <TabsContent value="quiz" className="mt-0 focus-visible:ring-0 focus-visible:ring-offset-0">
-        <div className="mx-auto max-w-3xl px-4 py-8 sm:px-6">
+        {/* Wide enough for the two-column lobby; play and results narrow themselves to max-w-3xl. */}
+        <div className="mx-auto max-w-5xl px-4 py-8 sm:px-6 md:py-12">
           <Quiz />
         </div>
       </TabsContent>
