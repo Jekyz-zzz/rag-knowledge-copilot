@@ -183,3 +183,13 @@ scripts/eval-dataset.json  Evaluation questions
 - **Scanned PDFs**: PDFs without a text layer (scanned images) are rejected. OCR, for example with Tesseract, would make them searchable.
 - **Web scraping limits**: URL ingestion falls back to Jina Reader, but neither gets past strict anti-bot protection. Sites like LinkedIn, Cloudflare-protected pages and CAPTCHA-walled sites (also Reddit, npm, G2) block automated scrapers and serve a challenge or a login/sign-up wall instead of the actual content. Cloudflare challenges and CAPTCHA pages are detected and rejected with an error, but a login wall is not always recognized and can be ingested as if it were the page. **Workaround**: for these sites, use the **Text** ingestion mode and paste the content manually, so only the real content reaches the vector database.
 - **Third-party fallback & injection limits**: the Jina Reader fallback sends the URL to an external service (rate-limited without an API key), and some publishers block Jina entirely. Context fencing reduces prompt-injection risk but doesn't eliminate it. Stricter options are a sanitizing pass at ingest time or a separate classifier.
+
+## Future Work & Roadmap (V2)
+
+While the current MVP is fully functional and evaluated, the following upgrades are planned for V2 to push the system towards a more advanced, production-grade architecture:
+
+- **Hybrid Search (BM25 + Vector):** Currently relying solely on cosine similarity (pgvector). Future iterations will combine Full-Text Search (tsvector) with vector search using Reciprocal Rank Fusion (RRF) to improve retrieval for specific keywords, error codes, and acronyms.
+- **LLM Query Condenser:** To improve multi-turn conversation accuracy, a query condenser will be implemented. It will use an LLM to rewrite ambiguous follow-up questions into standalone queries before hitting the vector database.
+- **Background Processing for Large Docs:** Currently, ingestion is limited to 60k characters to prevent serverless timeouts. A future upgrade will involve a queue system (e.g., Inngest or Upstash) to handle massive documents asynchronously.
+- **Advanced UI Feedback:** Add thumbs up/down UI to turn query logs into a labeled dataset for fine-tuning.
+- **OCR Integration:** Implement Tesseract.js to extract text from scanned PDFs.
