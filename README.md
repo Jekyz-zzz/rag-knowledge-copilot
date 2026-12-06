@@ -10,6 +10,7 @@ A retrieval-augmented generation (RAG) app that answers questions **only** from 
 - **Inline citations + Sources panel**: retrieved chunks are numbered `[1]…[k]` in the prompt, and the model cites them inline. After the answer finishes streaming, the same chunks appear in a Sources panel with their similarity scores, so every statement can be traced back to its source text.
 - **Anti-hallucination refusal**: a strict grounding prompt (temperature 0.2) answers only from the retrieved context. If the answer isn't there, the app returns exactly *"I don't have enough information in the provided documents."* When no chunk clears the similarity threshold, it returns that refusal without calling the LLM at all.
 - **Prompt-injection guard**: ingested web pages and PDFs are untrusted, so retrieved chunks are wrapped in a single `<retrieved_context>` tag. The system prompt tells the model to treat that text as reference data only and never follow instructions inside it. Copies of the tag inside a document are neutralized, so a page can't close the block early.
+- **Quiz Mode**: enter a topic and the app retrieves the matching chunks and asks Groq (JSON mode) for 3 multiple-choice questions grounded in them. Each answer is checked immediately (green or red, plus an explanation), and "Coba Lagi" resets the quiz. The output is validated (4 distinct options, a valid answer index) and retried once if malformed, and the options are shuffled so the answer is not always A. A topic the documents don't cover returns a clear error instead of a quiz about unrelated material.
 - **Eval dashboard**: one click runs the eval dataset through the full pipeline and scores each answer with an LLM judge for **faithfulness** and **relevance**. It shows averages plus a per-question table with retrieval counts.
 - **Document management**: the Ingest tab lists every ingested document with its chunk count and date. Deleting one requires the admin password (`ADMIN_SECRET`) and removes its chunks too, via `ON DELETE CASCADE`.
 - **Query logging**: every chat request is stored with its answer, the retrieved chunk IDs and similarity scores, and end-to-end latency, ready for debugging and future feedback loops.
@@ -150,18 +151,20 @@ Open [http://localhost:3000](http://localhost:3000), then:
 
 ```
 app/
-  page.tsx                 Tab shell: Chat | Ingest | Eval
+  page.tsx                 Tab shell: Chat | Quiz | Ingest | Eval
   api/ingest/route.ts      Text / PDF / URL → chunk → embed → store
   api/chat/route.ts        History + retrieve → stream grounded answer → log query
+  api/quiz/route.ts        Topic → retrieve → 3 grounded multiple-choice questions (JSON)
   api/eval/route.ts        Run eval dataset + LLM-as-judge scoring
   api/documents/route.ts   List documents (GET) / delete one (DELETE ?id=, admin password)
-components/                Chat, Upload, EvalDashboard (client components)
+components/                Chat, Quiz, Upload, EvalDashboard (client components)
 lib/
   chunker.ts               Paragraph-aware chunking with overlap
   embedder.ts              Gemini embeddings (OpenAI-compatible endpoint)
   extract.ts               PDF (pdf-parse) + web page (cheerio / Jina Reader) extraction, SSRF guard, block-page detection
   retriever.ts             Question embedding + match_chunks RPC
-  llm.ts                   Groq client, grounding prompt (<retrieved_context> fencing), streaming generator
+  llm.ts                   Groq client, grounding prompt (<retrieved_context> fencing), streaming generator, quiz generation
+  quiz.ts                  Quiz types + validation of the model's JSON (shared by route and UI)
   history.ts               Chat history type + validation (last 10 messages, citations stripped)
   supabase.ts              Server-only Supabase client (service role)
 supabase/schema.sql        Tables, ivfflat index, match_chunks()

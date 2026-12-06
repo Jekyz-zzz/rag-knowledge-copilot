@@ -1,11 +1,13 @@
-import { FileUp, FlaskConical, MessageSquare, Sparkles } from "lucide-react";
+import { FileUp, FlaskConical, GraduationCap, MessageSquare, Sparkles } from "lucide-react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import Chat from "@/components/Chat";
+import Quiz from "@/components/Quiz";
 import Upload from "@/components/Upload";
 import EvalDashboard from "@/components/EvalDashboard";
 
 const TABS = [
   { value: "chat", label: "Chat", icon: MessageSquare },
+  { value: "quiz", label: "Quiz", icon: GraduationCap },
   { value: "ingest", label: "Ingest", icon: FileUp },
   { value: "eval", label: "Eval", icon: FlaskConical },
 ] as const;
@@ -43,6 +45,11 @@ export default function Home() {
 
       <TabsContent value="chat" className="mt-0 flex-1 focus-visible:ring-0 focus-visible:ring-offset-0">
         <Chat />
+      </TabsContent>
+      <TabsContent value="quiz" className="mt-0 focus-visible:ring-0 focus-visible:ring-offset-0">
+        <div className="mx-auto max-w-3xl px-4 py-8 sm:px-6">
+          <Quiz />
+        </div>
       </TabsContent>
       <TabsContent value="ingest" className="mt-0 focus-visible:ring-0 focus-visible:ring-offset-0">
         <div className="mx-auto max-w-6xl px-4 py-8 sm:px-6">
