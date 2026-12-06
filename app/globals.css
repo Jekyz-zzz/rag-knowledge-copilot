@@ -1,3 +1,6 @@
+/* KaTeX styles for math rendered by rehype-katex (Chat answers, Quiz). Must come before @tailwind. */
+@import 'katex/dist/katex.min.css';
+
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
@@ -95,4 +98,11 @@
   50% {
     opacity: 0.25;
   }
+}
+
+/* Long display formulas scroll instead of overflowing chat bubbles and quiz cards. */
+.katex-display {
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 0.25rem 0;
 }

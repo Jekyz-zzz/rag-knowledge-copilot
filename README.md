@@ -5,12 +5,12 @@ A retrieval-augmented generation (RAG) app that answers questions **only** from 
 ## Key Features
 
 - **Multi-format ingest (Text, PDF, URL)**: paste text, upload a PDF (text is extracted with `pdf-parse`), or enter a web page URL (fetched and cleaned with `cheerio`: scripts, styles and navigation are removed, and only the main content is kept). All three go through the same chunk → embed → store pipeline. Broken input gets a clear error instead of a crash, for example a 404 page or a corrupt, scanned or password-protected PDF. URL fetching rejects localhost and private-network addresses (SSRF protection) and has timeouts and size limits. If the direct fetch is blocked, fails, or returns under 100 characters (e.g. a JavaScript-only page), the app retries through **Jina Reader** (`r.jina.ai`), which renders the page and returns clean Markdown. Cloudflare challenges, CAPTCHA pages and access-denied pages are detected and rejected with a clear error, so they never end up in the knowledge base.
-- **Streaming chat**: answers arrive token by token from Groq via a `ReadableStream`, so the first words show up quickly. They render as Markdown (bold, lists, tables, code) with `react-markdown`.
+- **Streaming chat**: answers arrive token by token from Groq via a `ReadableStream`, so the first words show up quickly. They render as Markdown (bold, lists, tables, code) with `react-markdown`, and LaTeX math (`$$...$$`) with KaTeX. Single dollar signs stay text, so prices like "$5" are not mistaken for math.
 - **Multi-turn conversation**: the last 5 question/answer pairs are sent with each request and placed before the latest question in the LLM `messages`, so follow-ups like *"what about his education?"* work. Retrieval for a follow-up also uses the previous question. Old citation numbers are stripped from the history, and the grounding rule still applies: history only helps the model work out what the question refers to, and every fact must come from the newly retrieved context. **New chat** starts over.
 - **Inline citations + Sources panel**: retrieved chunks are numbered `[1]…[k]` in the prompt, and the model cites them inline. After the answer finishes streaming, the same chunks appear in a Sources panel with their similarity scores, so every statement can be traced back to its source text.
 - **Anti-hallucination refusal**: a strict grounding prompt (temperature 0.2) answers only from the retrieved context. If the answer isn't there, the app returns exactly *"I don't have enough information in the provided documents."* When no chunk clears the similarity threshold, it returns that refusal without calling the LLM at all.
 - **Prompt-injection guard**: ingested web pages and PDFs are untrusted, so retrieved chunks are wrapped in a single `<retrieved_context>` tag. The system prompt tells the model to treat that text as reference data only and never follow instructions inside it. Copies of the tag inside a document are neutralized, so a page can't close the block early.
-- **Quiz Mode**: enter a topic and the app retrieves the matching chunks and asks Groq (JSON mode) for 3 multiple-choice questions grounded in them. Each answer is checked immediately (green or red, plus an explanation), and "Coba Lagi" resets the quiz. The output is validated (4 distinct options, a valid answer index) and retried once if malformed, and the options are shuffled so the answer is not always A. A topic the documents don't cover returns a clear error instead of a quiz about unrelated material.
+- **Quiz Mode**: enter a topic, pick the number of questions (3, 5 or 10) and the type (multiple choice, true/false or essay). Questions are generated one at a time: the first when you start, each next one when you click "Next Question". This keeps every Groq call small and spreads a quiz over time, under the free tier's tokens-per-minute limit. Each request sends the earlier questions, so the model asks about something new. Multiple-choice and true/false answers are checked immediately (green or red, plus an explanation). Essay questions take a written answer, then "Lihat Jawaban Ideal" reveals a model answer and the key points. "See Results" shows the score and a review, and "Coba Lagi" replays the same questions. If the documents run out of material, the quiz ends early instead of repeating itself, and a topic the documents don't cover returns a clear error.
 - **Eval dashboard**: one click runs the eval dataset through the full pipeline and scores each answer with an LLM judge for **faithfulness** and **relevance**. It shows averages plus a per-question table with retrieval counts.
 - **Document management**: the Ingest tab lists every ingested document with its chunk count and date. Deleting one requires the admin password (`ADMIN_SECRET`) and removes its chunks too, via `ON DELETE CASCADE`.
 - **Query logging**: every chat request is stored with its answer, the retrieved chunk IDs and similarity scores, and end-to-end latency, ready for debugging and future feedback loops.
@@ -154,7 +154,7 @@ app/
   page.tsx                 Tab shell: Chat | Quiz | Ingest | Eval
   api/ingest/route.ts      Text / PDF / URL → chunk → embed → store
   api/chat/route.ts        History + retrieve → stream grounded answer → log query
-  api/quiz/route.ts        Topic → retrieve → 3 grounded multiple-choice questions (JSON)
+  api/quiz/route.ts        Topic + type + index (+ previous questions) → retrieve → one grounded MCQ / true-false / essay question (JSON)
   api/eval/route.ts        Run eval dataset + LLM-as-judge scoring
   api/documents/route.ts   List documents (GET) / delete one (DELETE ?id=, admin password)
 components/                Chat, Quiz, Upload, EvalDashboard (client components)
@@ -164,7 +164,8 @@ lib/
   extract.ts               PDF (pdf-parse) + web page (cheerio / Jina Reader) extraction, SSRF guard, block-page detection
   retriever.ts             Question embedding + match_chunks RPC
   llm.ts                   Groq client, grounding prompt (<retrieved_context> fencing), streaming generator, quiz generation
-  quiz.ts                  Quiz types + validation of the model's JSON (shared by route and UI)
+  quiz.ts                  Quiz types, LaTeX-safe JSON parsing + validation (shared by route and UI)
+  markdown.ts              Converts \( \) / \[ \] math delimiters to inline $$ / display $$ blocks for KaTeX
   history.ts               Chat history type + validation (last 10 messages, citations stripped)
   supabase.ts              Server-only Supabase client (service role)
 supabase/schema.sql        Tables, ivfflat index, match_chunks()

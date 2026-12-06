@@ -1,57 +1,172 @@
 // Shared by the quiz route and components/Quiz.tsx: keep this file free of server-only imports.
 
-export const QUIZ_SIZE = 3;
-export const OPTION_COUNT = 4;
+export const QUIZ_TYPES = ["mcq", "tf", "essay"] as const;
+export type QuizType = (typeof QUIZ_TYPES)[number];
+
+export const QUIZ_COUNTS = [3, 5, 10] as const;
+export type QuizCount = (typeof QUIZ_COUNTS)[number];
+
 export const MAX_TOPIC_CHARS = 300;
 
-export interface QuizQuestion {
+/** Multiple choice (4 options) and true/false (2 options) share one shape. */
+export interface ChoiceQuestion {
   question: string;
   options: string[];
   correct_answer_index: number;
   explanation: string;
 }
 
-export interface QuizResponse {
+export interface EssayQuestion {
+  question: string;
+  ideal_answer: string;
+  explanation: string;
+}
+
+export type QuizQuestion = ChoiceQuestion | EssayQuestion;
+
+export const isEssay = (q: QuizQuestion): q is EssayQuestion => "ideal_answer" in q;
+
+/** POST /api/quiz generates one question per request, so the UI can fetch them on demand. */
+export interface QuizQuestionRequest {
   topic: string;
-  questions: QuizQuestion[];
+  type: QuizType;
+  questionIndex: number;
+  totalQuestions: QuizCount;
+  /** Texts of the questions already generated; the model needs them to avoid repeating itself. */
+  previousQuestions: string[];
 }
 
-const str = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v.trim() : null);
+export interface QuizQuestionResponse {
+  questionIndex: number;
+  question: QuizQuestion;
+}
 
-// The prompt's schema example uses "A".."D" as placeholders, so models sometimes prefix options with "A. " or "(B)".
+/** 422 body: `exhausted` means earlier questions used up the material, `no_material` means the topic has none. */
+export interface QuizErrorResponse {
+  error: string;
+  code?: "no_material" | "exhausted";
+}
+
+export const MAX_PREVIOUS_CHARS = 500;
+
+export const isQuizType = (v: unknown): v is QuizType => QUIZ_TYPES.includes(v as QuizType);
+export const isQuizCount = (v: unknown): v is QuizCount => QUIZ_COUNTS.includes(v as QuizCount);
+
+// --- LaTeX inside JSON -------------------------------------------------------------------------
+// Models often forget to double LaTeX backslashes in JSON strings. Two failure modes:
+// 1. An invalid escape ("\sqrt", "\alpha", "\underline") makes JSON.parse throw.
+//    repairJsonEscapes() doubles every backslash that does not start a valid JSON escape.
+// 2. A valid-but-wrong escape ("\frac" = form feed + "rac", "\theta" = tab + "heta") parses silently.
+//    restoreLatex() turns those control characters back into the LaTeX command.
+
+function repairJsonEscapes(raw: string): string {
+  return raw.replace(/\\([\s\S])/g, (m, c: string, offset: number) => {
+    if (c === "u") return /^[0-9a-fA-F]{4}/.test(raw.slice(offset + 2, offset + 6)) ? m : "\\\\u";
+    return '"\\/bfnrt'.includes(c) ? m : `\\\\${c}`;
+  });
+}
+
+function restoreLatex(s: string): string {
+  return s
+    .replace(/\f/g, "\\f")
+    .replace(/\x08/g, "\\b")
+    .replace(/\t(?=[a-zA-Z])/g, "\\t")
+    .replace(/\r(?=[a-zA-Z])/g, "\\r")
+    .replace(/\n(?=(?:abla|eq|eg|e|u|ot|mid|parallel|subseteq)(?![a-zA-Z]))/g, "\\n");
+}
+
+/** JSON.parse with the escape repair above and tolerance for a ```json fence. Returns undefined if hopeless. */
+export function parseModelJson(content: string): unknown {
+  const start = content.indexOf("{");
+  const end = content.lastIndexOf("}");
+  if (start === -1 || end < start) return undefined;
+  const body = content.slice(start, end + 1);
+  for (const candidate of [body, repairJsonEscapes(body)]) {
+    try {
+      return JSON.parse(candidate);
+    } catch {
+      // try the next candidate
+    }
+  }
+  return undefined;
+}
+
+// --- Validation --------------------------------------------------------------------------------
+
+const str = (v: unknown): string | null =>
+  typeof v === "string" && v.trim() ? restoreLatex(v.trim()) : null;
+
+// Models sometimes prefix options with "A. " or "(B)" despite the prompt.
 const LETTER_PREFIX = /^\(?[A-D][.):]\s+/i;
+const TRUE_LABEL = /^(true|benar)$/i;
+const FALSE_LABEL = /^(false|salah)$/i;
+const INDONESIAN = /^(benar|salah)$/i;
 
-function toQuestion(raw: unknown): QuizQuestion | null {
-  if (typeof raw !== "object" || raw === null) return null;
-  const r = raw as Record<string, unknown>;
+function toIndex(v: unknown, size: number): number | null {
+  const n = typeof v === "number" ? v : Number(v);
+  return Number.isInteger(n) && n >= 0 && n < size ? n : null;
+}
 
-  const question = str(r.question);
-  const explanation = str(r.explanation);
-  if (!question || !explanation || !Array.isArray(r.options) || r.options.length !== OPTION_COUNT) return null;
+function toChoice(raw: Record<string, unknown>, type: "mcq" | "tf"): ChoiceQuestion | null {
+  const question = str(raw.question);
+  const explanation = str(raw.explanation);
+  const size = type === "mcq" ? 4 : 2;
+  if (!question || !explanation || !Array.isArray(raw.options) || raw.options.length !== size) return null;
 
-  const options = r.options.map((o) => str(o)?.replace(LETTER_PREFIX, "") ?? null);
+  const options = raw.options.map((o) => str(o)?.replace(LETTER_PREFIX, "") ?? null);
   if (options.some((o) => !o)) return null;
-  if (new Set(options.map((o) => o?.toLowerCase())).size !== OPTION_COUNT) return null;
+  const texts = options as string[];
+  const index = toIndex(raw.correct_answer_index, size);
+  if (index === null) return null;
 
-  const index = typeof r.correct_answer_index === "number" ? r.correct_answer_index : Number(r.correct_answer_index);
-  if (!Number.isInteger(index) || index < 0 || index >= OPTION_COUNT) return null;
+  if (type === "tf") {
+    // Canonical order: true first. The labels follow the model's language (Benar/Salah or True/False).
+    const trueAt = texts.findIndex((o) => TRUE_LABEL.test(o));
+    const falseAt = texts.findIndex((o) => FALSE_LABEL.test(o));
+    if (trueAt === -1 || falseAt === -1) return null;
+    const labels = texts.some((o) => INDONESIAN.test(o)) ? ["Benar", "Salah"] : ["True", "False"];
+    return { question, options: labels, correct_answer_index: index === trueAt ? 0 : 1, explanation };
+  }
 
-  return { question, options: options as string[], correct_answer_index: index, explanation };
+  if (new Set(texts.map((o) => o.toLowerCase())).size !== size) return null;
+  return { question, options: texts, correct_answer_index: index, explanation };
 }
 
-/** The model's signal that the context does not cover the topic: {"questions": []}. */
-export function isEmptyQuiz(raw: unknown): boolean {
-  if (typeof raw !== "object" || raw === null) return false;
-  const list = (raw as Record<string, unknown>).questions;
-  return Array.isArray(list) && list.length === 0;
+function toEssay(raw: Record<string, unknown>): EssayQuestion | null {
+  const question = str(raw.question);
+  const ideal_answer = str(raw.ideal_answer);
+  const explanation = str(raw.explanation);
+  return question && ideal_answer && explanation ? { question, ideal_answer, explanation } : null;
 }
 
-/** Validates the model's parsed JSON. Returns null unless it holds at least QUIZ_SIZE well-formed questions. */
-export function parseQuiz(raw: unknown): QuizQuestion[] | null {
-  if (typeof raw !== "object" || raw === null) return null;
-  const list = (raw as Record<string, unknown>).questions;
-  if (!Array.isArray(list)) return null;
-
-  const questions = list.map(toQuestion).filter((q): q is QuizQuestion => q !== null);
-  return questions.length >= QUIZ_SIZE ? questions.slice(0, QUIZ_SIZE) : null;
+/**
+ * The model's "nothing left to ask" signal: {} (or a missing/empty "question"), returned when the context
+ * does not cover the topic or every fact is already used by the previous questions.
+ */
+export function isEmptyQuestion(raw: unknown): boolean {
+  const obj = single(raw);
+  if (!obj) return false;
+  const q = obj.question;
+  return q === undefined || q === null || (typeof q === "string" && !q.trim());
 }
+
+/** Validates one question object from the model; null when it is malformed. */
+export function parseQuestion(raw: unknown, type: QuizType): QuizQuestion | null {
+  const obj = single(raw);
+  if (!obj) return null;
+  return type === "essay" ? toEssay(obj) : toChoice(obj, type);
+}
+
+/** The question object. Out of habit the model sometimes still wraps it as {"questions": [{...}]}. */
+function single(raw: unknown): Record<string, unknown> | null {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  if (obj.question === undefined && Array.isArray(obj.questions)) {
+    const first: unknown = obj.questions[0];
+    return typeof first === "object" && first !== null ? (first as Record<string, unknown>) : {};
+  }
+  return obj;
+}
+
+/** Case- and whitespace-insensitive key, used to reject a question that repeats an earlier one verbatim. */
+export const questionKey = (text: string): string => text.toLowerCase().replace(/\s+/g, " ").trim();

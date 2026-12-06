@@ -1,32 +1,109 @@
 "use client";
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { motion } from "framer-motion";
-import { CircleAlert, CircleCheck, CircleX, GraduationCap, LoaderCircle, RotateCcw, Sparkles } from "lucide-react";
+import { AnimatePresence, motion } from "framer-motion";
+import ReactMarkdown, { type Components } from "react-markdown";
+import remarkGfm from "remark-gfm";
+import remarkMath from "remark-math";
+import rehypeKatex from "rehype-katex";
+import {
+  ArrowRight,
+  CircleAlert,
+  CircleCheck,
+  CircleX,
+  Eye,
+  GraduationCap,
+  LoaderCircle,
+  PenLine,
+  RotateCcw,
+  Sparkles,
+  Trophy,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
-import { MAX_TOPIC_CHARS, type QuizResponse, type QuizQuestion } from "@/lib/quiz";
+import { normalizeMath } from "@/lib/markdown";
+import {
+  MAX_TOPIC_CHARS,
+  QUIZ_COUNTS,
+  isEssay,
+  isQuizCount,
+  isQuizType,
+  type ChoiceQuestion,
+  type EssayQuestion,
+  type QuizCount,
+  type QuizErrorResponse,
+  type QuizQuestion,
+  type QuizQuestionRequest,
+  type QuizQuestionResponse,
+  type QuizType,
+} from "@/lib/quiz";
+
+const TYPE_LABELS: Record<QuizType, string> = {
+  mcq: "Pilihan Ganda",
+  tf: "Benar/Salah",
+  essay: "Esai",
+};
 
 const LETTERS = ["A", "B", "C", "D"];
 
-function optionClass(q: QuizQuestion, index: number, picked: number | undefined): string {
+// --- Markdown ----------------------------------------------------------------------------------
+
+// Inline mode drops the <p> wrapper so questions and options sit on one line next to their controls.
+const INLINE: Components = { p: ({ children }) => <>{children}</> };
+
+const PROSE =
+  "prose prose-invert prose-sm max-w-none break-words text-zinc-300 prose-p:my-1.5 prose-strong:text-zinc-100 prose-code:text-zinc-100";
+
+/** Markdown + GFM + LaTeX. Only $$...$$ is math, so prices like "$5" stay text. */
+function Md({ children, inline = false }: { children: string; inline?: boolean }) {
+  return (
+    <ReactMarkdown
+      remarkPlugins={[remarkGfm, [remarkMath, { singleDollarTextMath: false }]]}
+      rehypePlugins={[rehypeKatex]}
+      components={inline ? INLINE : undefined}
+    >
+      {normalizeMath(children)}
+    </ReactMarkdown>
+  );
+}
+
+// --- Question cards ----------------------------------------------------------------------------
+
+function optionClass(q: ChoiceQuestion, index: number, picked: number | undefined): string {
   if (picked === undefined) return "border-zinc-800 hover:border-indigo-500/50 hover:bg-zinc-800/40 cursor-pointer";
   if (index === q.correct_answer_index) return "border-emerald-500/60 bg-emerald-500/10 text-emerald-200";
   if (index === picked) return "border-red-500/60 bg-red-500/10 text-red-200";
   return "border-zinc-800 opacity-60";
 }
 
-function QuestionCard({
+const answerName = (q: ChoiceQuestion, index: number, trueFalse: boolean) =>
+  trueFalse ? q.options[index] : LETTERS[index];
+
+function QuestionTitle({ question }: { question: string }) {
+  return (
+    <CardHeader className="pb-4">
+      <CardTitle className="text-base font-medium leading-relaxed">
+        <Md inline>{question}</Md>
+      </CardTitle>
+    </CardHeader>
+  );
+}
+
+function ChoiceCard({
   q,
   number,
+  trueFalse,
   picked,
   onPick,
 }: {
-  q: QuizQuestion;
+  q: ChoiceQuestion;
   number: number;
+  trueFalse: boolean;
   picked: number | undefined;
   onPick: (index: number) => void;
 }) {
@@ -36,16 +113,14 @@ function QuestionCard({
 
   return (
     <Card className="border-zinc-800 bg-zinc-900/50 shadow-none">
-      <CardHeader className="pb-4">
-        <CardDescription className="text-xs uppercase tracking-wider">Question {number}</CardDescription>
-        <CardTitle className="text-base font-medium leading-relaxed">{q.question}</CardTitle>
-      </CardHeader>
+      <QuestionTitle question={q.question} />
       <CardContent className="space-y-4">
         <RadioGroup
           value={answered ? String(picked) : ""}
           onValueChange={(v) => onPick(Number(v))}
           disabled={answered}
           aria-label={`Question ${number}`}
+          className={trueFalse ? "grid-cols-2" : undefined}
         >
           {q.options.map((option, i) => {
             const id = `${groupId}-o${i}`;
@@ -63,8 +138,10 @@ function QuestionCard({
                   value={String(i)}
                   className="border-zinc-600 text-indigo-400 disabled:opacity-100 [&_svg]:fill-current"
                 />
-                <span className="w-4 shrink-0 font-mono text-xs text-zinc-500">{LETTERS[i]}</span>
-                <span className="flex-1">{option}</span>
+                {!trueFalse && <span className="w-4 shrink-0 font-mono text-xs text-zinc-500">{LETTERS[i]}</span>}
+                <span className="min-w-0 flex-1 break-words">
+                  <Md inline>{option}</Md>
+                </span>
                 {answered && i === q.correct_answer_index && <CircleCheck className="h-4 w-4 shrink-0 text-emerald-400" />}
                 {answered && i === picked && !correct && <CircleX className="h-4 w-4 shrink-0 text-red-400" />}
               </label>
@@ -83,9 +160,11 @@ function QuestionCard({
             )}
           >
             <p className={cn("mb-1 font-medium", correct ? "text-emerald-400" : "text-red-400")}>
-              {correct ? "Correct!" : `Incorrect. The answer is ${LETTERS[q.correct_answer_index]}.`}
+              {correct ? "Correct!" : `Incorrect. The answer is ${answerName(q, q.correct_answer_index, trueFalse)}.`}
             </p>
-            <p className="leading-relaxed text-zinc-300">{q.explanation}</p>
+            <div className={PROSE}>
+              <Md>{q.explanation}</Md>
+            </div>
           </motion.div>
         )}
       </CardContent>
@@ -93,53 +172,323 @@ function QuestionCard({
   );
 }
 
+function EssayCard({
+  q,
+  number,
+  draft,
+  revealed,
+  onDraft,
+  onReveal,
+}: {
+  q: EssayQuestion;
+  number: number;
+  draft: string;
+  revealed: boolean;
+  onDraft: (text: string) => void;
+  onReveal: () => void;
+}) {
+  return (
+    <Card className="border-zinc-800 bg-zinc-900/50 shadow-none">
+      <QuestionTitle question={q.question} />
+      <CardContent className="space-y-3">
+        <Textarea
+          value={draft}
+          onChange={(e) => onDraft(e.target.value)}
+          readOnly={revealed}
+          placeholder="Tulis jawabanmu di sini…"
+          aria-label={`Answer to question ${number}`}
+          className="min-h-[96px] border-zinc-800 bg-zinc-950/60 text-sm"
+        />
+        {!revealed ? (
+          <Button
+            type="button"
+            variant="outline"
+            onClick={onReveal}
+            className="border-zinc-700 bg-transparent hover:bg-zinc-800"
+          >
+            <Eye /> Lihat Jawaban Ideal
+          </Button>
+        ) : (
+          <motion.div
+            initial={{ opacity: 0, y: 4 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.2, ease: "easeOut" }}
+            className="space-y-3 rounded-lg border border-indigo-500/30 bg-indigo-500/5 px-3 py-2.5 text-sm"
+          >
+            <div>
+              <p className="mb-1 font-medium text-indigo-300">Jawaban ideal</p>
+              <div className={PROSE}>
+                <Md>{q.ideal_answer}</Md>
+              </div>
+            </div>
+            <div>
+              <p className="mb-1 font-medium text-indigo-300">Penjelasan</p>
+              <div className={PROSE}>
+                <Md>{q.explanation}</Md>
+              </div>
+            </div>
+          </motion.div>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+// --- Results -----------------------------------------------------------------------------------
+
+function Results({
+  questions,
+  type,
+  answers,
+  drafts,
+  requested,
+  onRetry,
+}: {
+  questions: QuizQuestion[];
+  type: QuizType;
+  answers: Record<number, number>;
+  drafts: Record<number, string>;
+  requested: number;
+  onRetry: () => void;
+}) {
+  const score = questions.filter((q, i) => !isEssay(q) && answers[i] === q.correct_answer_index).length;
+  const trueFalse = type === "tf";
+
+  return (
+    <Card className="border-zinc-800 bg-zinc-900/50 shadow-none">
+      <CardHeader className="pb-4">
+        <CardDescription className="flex items-center gap-2 text-xs uppercase tracking-wider">
+          <Trophy className="h-3.5 w-3.5 text-indigo-400" /> Results
+        </CardDescription>
+        <CardTitle className="text-3xl font-semibold tabular-nums">
+          {type === "essay" ? (
+            <span className="text-xl">{questions.length} essay questions reviewed</span>
+          ) : (
+            <>
+              {score} <span className="text-zinc-500">/ {questions.length}</span>
+            </>
+          )}
+        </CardTitle>
+        {questions.length < requested && (
+          <p className="text-sm text-amber-400/90">
+            Only {questions.length} of {requested} questions could be generated from the matching documents.
+          </p>
+        )}
+      </CardHeader>
+      <CardContent className="space-y-4">
+        <ol className="space-y-2">
+          {questions.map((q, i) => {
+            const correct = !isEssay(q) && answers[i] === q.correct_answer_index;
+            return (
+              <li key={i} className="flex gap-3 rounded-lg border border-zinc-800 px-3 py-2.5 text-sm">
+                {isEssay(q) ? (
+                  <PenLine className="mt-0.5 h-4 w-4 shrink-0 text-indigo-400" />
+                ) : correct ? (
+                  <CircleCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
+                ) : (
+                  <CircleX className="mt-0.5 h-4 w-4 shrink-0 text-red-400" />
+                )}
+                <div className="min-w-0 flex-1 space-y-1">
+                  <p className="text-zinc-200">
+                    <span className="mr-1.5 tabular-nums text-zinc-500">{i + 1}.</span>
+                    <Md inline>{q.question}</Md>
+                  </p>
+                  {isEssay(q) ? (
+                    <p className="text-xs text-zinc-500">{drafts[i]?.trim() ? "Answer written" : "No answer written"}</p>
+                  ) : (
+                    !correct && (
+                      <p className="text-xs text-zinc-500">
+                        Your answer: {answerName(q, answers[i], trueFalse)} · Correct:{" "}
+                        {answerName(q, q.correct_answer_index, trueFalse)}
+                      </p>
+                    )
+                  )}
+                </div>
+              </li>
+            );
+          })}
+        </ol>
+        <Button variant="outline" onClick={onRetry} className="border-zinc-700 bg-transparent hover:bg-zinc-800">
+          <RotateCcw /> Coba Lagi
+        </Button>
+      </CardContent>
+    </Card>
+  );
+}
+
+// --- Quiz --------------------------------------------------------------------------------------
+
+/** Settings frozen when a quiz starts, so changing the selects mid-quiz does not affect later questions. */
+interface Session {
+  topic: string;
+  type: QuizType;
+  total: QuizCount;
+}
+
+async function requestQuestion(
+  session: Session,
+  index: number,
+  previous: string[],
+  signal: AbortSignal
+): Promise<QuizQuestion | "exhausted"> {
+  const body: QuizQuestionRequest = {
+    topic: session.topic,
+    type: session.type,
+    questionIndex: index,
+    totalQuestions: session.total,
+    previousQuestions: previous,
+  };
+  const res = await fetch("/api/quiz", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    signal,
+  });
+  const json = (await res.json().catch(() => null)) as
+    | (Partial<QuizQuestionResponse> & Partial<QuizErrorResponse>)
+    | null;
+  if (res.status === 422 && json?.code === "exhausted") return "exhausted";
+  if (!res.ok || !json?.question) throw new Error(json?.error ?? `Request failed (${res.status})`);
+  return json.question;
+}
+
+const SLIDE = {
+  initial: { opacity: 0, x: 24 },
+  animate: { opacity: 1, x: 0 },
+  exit: { opacity: 0, x: -24 },
+  transition: { duration: 0.22, ease: "easeOut" },
+} as const;
+
 export default function Quiz() {
+  // Form
   const [topic, setTopic] = useState("");
-  const [quiz, setQuiz] = useState<QuizResponse | null>(null);
+  const [count, setCount] = useState<QuizCount>(3);
+  const [type, setType] = useState<QuizType>("mcq");
+
+  // Quiz: questions are fetched one at a time, on demand.
+  const [session, setSession] = useState<Session | null>(null);
+  const [questions, setQuestions] = useState<QuizQuestion[]>([]);
+  const [current, setCurrent] = useState(0);
+  const [exhausted, setExhausted] = useState(false); // the documents ran out before `total` questions
+  const [showResults, setShowResults] = useState(false);
+  // Bumped per quiz so slide keys differ even for an identical topic.
+  const [generation, setGeneration] = useState(0);
+
+  // Progress, keyed by question index.
   const [answers, setAnswers] = useState<Record<number, number>>({});
-  const [loading, setLoading] = useState(false);
+  const [drafts, setDrafts] = useState<Record<number, string>>({});
+  const [revealed, setRevealed] = useState<Record<number, boolean>>({});
+
+  const [loading, setLoading] = useState<"first" | "next" | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [nextError, setNextError] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
   // Radix Tabs unmount inactive tabs: drop an in-flight request when the user leaves.
   useEffect(() => () => abortRef.current?.abort(), []);
+
+  function begin(kind: "first" | "next"): AbortController {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    setLoading(kind);
+    return controller;
+  }
+
+  function end(controller: AbortController) {
+    if (abortRef.current !== controller) return;
+    abortRef.current = null;
+    setLoading(null);
+  }
+
+  function resetProgress() {
+    setAnswers({});
+    setDrafts({});
+    setRevealed({});
+  }
 
   async function generate(e: FormEvent) {
     e.preventDefault();
     const t = topic.trim();
     if (!t || loading) return;
 
-    const controller = new AbortController();
-    abortRef.current = controller;
-    setLoading(true);
+    const next: Session = { topic: t, type, total: count };
+    const controller = begin("first");
     setError(null);
-    setQuiz(null);
-    setAnswers({});
+    setNextError(null);
+    setSession(null);
+    setQuestions([]);
+    setCurrent(0);
+    setExhausted(false);
+    setShowResults(false);
+    resetProgress();
 
     try {
-      const res = await fetch("/api/quiz", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ topic: t }),
-        signal: controller.signal,
-      });
-      const json = (await res.json().catch(() => ({}))) as Partial<QuizResponse> & { error?: string };
-      if (!res.ok || !json.questions) throw new Error(json.error ?? `Request failed (${res.status})`);
-      setQuiz({ topic: json.topic ?? t, questions: json.questions });
+      // Only the first question now; the rest are fetched when the user clicks Next Question.
+      const q = await requestQuestion(next, 0, [], controller.signal);
+      if (q === "exhausted") throw new Error("No documents match this topic.");
+      setSession(next);
+      setQuestions([q]);
+      setGeneration((g) => g + 1);
     } catch (err) {
       if (controller.signal.aborted) return;
       setError(err instanceof Error ? err.message : "Something went wrong");
     } finally {
-      if (abortRef.current === controller) {
-        abortRef.current = null;
-        setLoading(false);
-      }
+      end(controller);
     }
   }
 
-  const answeredCount = Object.keys(answers).length;
-  const score = quiz ? quiz.questions.filter((q, i) => answers[i] === q.correct_answer_index).length : 0;
-  const finished = quiz !== null && answeredCount === quiz.questions.length;
+  const total = session ? (exhausted ? questions.length : session.total) : 0;
+  const q = questions[current] as QuizQuestion | undefined;
+  const answered = q ? (isEssay(q) ? revealed[current] === true : answers[current] !== undefined) : false;
+  const isLast = current >= total - 1;
+
+  async function goNext() {
+    if (!session || loading) return;
+    setNextError(null);
+    const target = current + 1;
+
+    // After "Coba Lagi" the questions are already loaded: just move on.
+    if (target < questions.length) {
+      setCurrent(target);
+      return;
+    }
+    if (target >= total) {
+      setShowResults(true);
+      return;
+    }
+
+    const controller = begin("next");
+    try {
+      const nextQ = await requestQuestion(
+        session,
+        target,
+        questions.map((x) => x.question),
+        controller.signal
+      );
+      if (nextQ === "exhausted") {
+        // The current question becomes the last one; the button turns into "See Results".
+        setExhausted(true);
+        return;
+      }
+      setQuestions((prev) => [...prev, nextQ]);
+      setCurrent(target);
+    } catch (err) {
+      if (controller.signal.aborted) return;
+      setNextError(err instanceof Error ? err.message : "Something went wrong");
+    } finally {
+      end(controller);
+    }
+  }
+
+  function retry() {
+    resetProgress();
+    setNextError(null);
+    setCurrent(0);
+    setShowResults(false);
+  }
+
+  const slideKey = showResults ? `results-${generation}` : `q-${generation}-${current}`;
 
   return (
     <div className="space-y-6">
@@ -149,31 +498,74 @@ export default function Quiz() {
             <GraduationCap className="h-4 w-4 text-indigo-400" /> Quiz Mode
           </CardTitle>
           <CardDescription>
-            Generates 3 multiple-choice questions from your ingested documents. Pick an answer to check it right away.
+            Generates questions from your ingested documents, one at a time. Multiple-choice and true/false answers are
+            checked right away; essay answers are compared with an ideal answer.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-3">
-          <form onSubmit={generate} className="flex flex-col gap-2 sm:flex-row">
+          <form onSubmit={generate} className="flex flex-col gap-2 md:flex-row">
             <Input
               value={topic}
               onChange={(e) => setTopic(e.target.value)}
               placeholder="e.g. Buatkan kuis tentang sejarah AI"
               maxLength={MAX_TOPIC_CHARS}
-              disabled={loading}
+              disabled={loading !== null}
               aria-label="Quiz topic"
-              className="border-zinc-800 bg-zinc-950/60"
+              className="border-zinc-800 bg-zinc-950/60 md:flex-1"
             />
+            <div className="flex gap-2">
+              <Select
+                value={String(count)}
+                onValueChange={(v) => {
+                  const n = Number(v);
+                  if (isQuizCount(n)) setCount(n);
+                }}
+                disabled={loading !== null}
+              >
+                <SelectTrigger aria-label="Jumlah soal" className="w-[104px] border-zinc-800 bg-zinc-950/60">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {QUIZ_COUNTS.map((n) => (
+                    <SelectItem key={n} value={String(n)}>
+                      {n} soal
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <Select
+                value={type}
+                onValueChange={(v) => {
+                  if (isQuizType(v)) setType(v);
+                }}
+                disabled={loading !== null}
+              >
+                <SelectTrigger
+                  aria-label="Tipe kuis"
+                  className="flex-1 border-zinc-800 bg-zinc-950/60 md:w-[148px] md:flex-none"
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {(Object.keys(TYPE_LABELS) as QuizType[]).map((t) => (
+                    <SelectItem key={t} value={t}>
+                      {TYPE_LABELS[t]}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
             <Button
               type="submit"
-              disabled={loading || !topic.trim()}
+              disabled={loading !== null || !topic.trim()}
               className="shrink-0 bg-indigo-500 text-white shadow-lg shadow-indigo-500/25 hover:bg-indigo-400"
             >
-              {loading ? <LoaderCircle className="animate-spin" /> : <Sparkles />}
-              {loading ? "Generating…" : "Generate quiz"}
+              {loading === "first" ? <LoaderCircle className="animate-spin" /> : <Sparkles />}
+              {loading === "first" ? "Generating…" : "Generate quiz"}
             </Button>
           </form>
-          {loading && (
-            <p className="text-sm text-muted-foreground">Retrieving relevant chunks and writing questions…</p>
+          {loading === "first" && (
+            <p className="text-sm text-muted-foreground">Retrieving relevant chunks and writing the first question…</p>
           )}
           {error && (
             <p role="alert" className="flex items-start gap-2 text-sm text-red-400">
@@ -184,49 +576,100 @@ export default function Quiz() {
         </CardContent>
       </Card>
 
-      {quiz && (
-        <>
-          {quiz.questions.map((q, i) => (
-            <motion.div
-              key={`${quiz.topic}-${i}`}
-              initial={{ opacity: 0, y: 8 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.3, delay: i * 0.08, ease: "easeOut" }}
-            >
-              <QuestionCard
-                q={q}
-                number={i + 1}
-                picked={answers[i]}
-                onPick={(index) => setAnswers((prev) => (i in prev ? prev : { ...prev, [i]: index }))}
-              />
-            </motion.div>
-          ))}
+      {session && q && (
+        <div className="space-y-4">
+          {!showResults && (
+            <div className="space-y-2" aria-live="polite">
+              <div className="flex items-center justify-between text-xs text-zinc-400">
+                <span>
+                  Question <span className="tabular-nums text-zinc-200">{current + 1}</span> of{" "}
+                  <span className="tabular-nums">{total}</span>
+                </span>
+                <span>{TYPE_LABELS[session.type]}</span>
+              </div>
+              <div className="h-1.5 overflow-hidden rounded-full bg-zinc-800">
+                <motion.div
+                  className="h-full rounded-full bg-indigo-500"
+                  initial={false}
+                  animate={{ width: `${((current + 1) / total) * 100}%` }}
+                  transition={{ duration: 0.35, ease: "easeOut" }}
+                />
+              </div>
+            </div>
+          )}
 
-          <Card className="border-zinc-800 bg-zinc-900/50 shadow-none">
-            <CardContent className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
-              <p className="text-sm text-zinc-400" aria-live="polite">
-                {finished ? (
+          <AnimatePresence mode="wait" initial={false}>
+            <motion.div key={slideKey} {...SLIDE}>
+              {showResults ? (
+                <Results
+                  questions={questions}
+                  type={session.type}
+                  answers={answers}
+                  drafts={drafts}
+                  requested={session.total}
+                  onRetry={retry}
+                />
+              ) : isEssay(q) ? (
+                <EssayCard
+                  q={q}
+                  number={current + 1}
+                  draft={drafts[current] ?? ""}
+                  revealed={revealed[current] === true}
+                  onDraft={(text) => setDrafts((prev) => ({ ...prev, [current]: text }))}
+                  onReveal={() => setRevealed((prev) => ({ ...prev, [current]: true }))}
+                />
+              ) : (
+                <ChoiceCard
+                  q={q}
+                  number={current + 1}
+                  trueFalse={session.type === "tf"}
+                  picked={answers[current]}
+                  onPick={(index) => setAnswers((prev) => (current in prev ? prev : { ...prev, [current]: index }))}
+                />
+              )}
+            </motion.div>
+          </AnimatePresence>
+
+          {!showResults && (
+            <div className="flex flex-col-reverse gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div className="min-h-5 text-sm">
+                {nextError ? (
+                  <p role="alert" className="flex items-start gap-2 text-red-400">
+                    <CircleAlert className="mt-0.5 h-4 w-4 shrink-0" />
+                    {nextError}
+                  </p>
+                ) : exhausted && isLast ? (
+                  <p className="text-amber-400/90">
+                    No more distinct questions in the matching documents. This is the last one.
+                  </p>
+                ) : !answered ? (
+                  <p className="text-zinc-500">
+                    {isEssay(q) ? "Reveal the ideal answer to continue." : "Pick an answer to continue."}
+                  </p>
+                ) : null}
+              </div>
+              <Button
+                onClick={goNext}
+                disabled={!answered || loading !== null}
+                className="shrink-0 bg-indigo-500 text-white shadow-lg shadow-indigo-500/25 hover:bg-indigo-400"
+              >
+                {loading === "next" ? (
                   <>
-                    Score:{" "}
-                    <span className="font-semibold tabular-nums text-zinc-100">
-                      {score} / {quiz.questions.length}
-                    </span>
+                    <LoaderCircle className="animate-spin" /> Generating next question…
+                  </>
+                ) : isLast ? (
+                  <>
+                    <Trophy /> See Results
                   </>
                 ) : (
-                  `${answeredCount} of ${quiz.questions.length} answered`
+                  <>
+                    Next Question <ArrowRight />
+                  </>
                 )}
-              </p>
-              <Button
-                variant="outline"
-                onClick={() => setAnswers({})}
-                disabled={answeredCount === 0}
-                className="border-zinc-700 bg-transparent hover:bg-zinc-800"
-              >
-                <RotateCcw /> Coba Lagi
               </Button>
-            </CardContent>
-          </Card>
-        </>
+            </div>
+          )}
+        </div>
       )}
     </div>
   );

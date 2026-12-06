@@ -13,6 +13,8 @@ import {
 import { AnimatePresence, motion } from "framer-motion";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
+import remarkMath from "remark-math";
+import rehypeKatex from "rehype-katex";
 import {
   ArrowUp,
   BookOpen,
@@ -34,6 +36,7 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import { parseChatStream, type Source } from "@/lib/sources";
+import { normalizeMath } from "@/lib/markdown";
 import { MAX_HISTORY_MESSAGES, type ChatMessage } from "@/lib/history";
 
 // Short chip label, full question sent on click.
@@ -438,8 +441,12 @@ function TurnView({
               )}
             >
               <CitationContext.Provider value={{ onCite, onHoverCite }}>
-                <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
-                  {linkCitations(answer)}
+                <ReactMarkdown
+                  remarkPlugins={[remarkGfm, [remarkMath, { singleDollarTextMath: false }]]}
+                  rehypePlugins={[rehypeKatex]}
+                  components={markdownComponents}
+                >
+                  {linkCitations(normalizeMath(answer))}
                 </ReactMarkdown>
               </CitationContext.Provider>
             </motion.div>
@@ -560,12 +567,13 @@ const CITE_HREF = /^#cite-(\d+)$/;
 const CITATION = /\[(\d+)\](?!\()|【(\d+)(?:†[^】]*)?】/g;
 
 // Turns citations into "[n](#cite-n)" links so the Markdown renderer hands them to CiteLink.
-// Code spans and fenced blocks (including one still open mid-stream) are left untouched.
+// Code spans, fenced blocks (including one still open mid-stream) and $$math$$ are left untouched,
+// so an index like $$x_{[1]}$$ stays LaTeX. Single $ is plain text (prices), so "[1]" after "$5" still links.
 function linkCitations(markdown: string): string {
   return markdown
     // gpt-oss uses narrow no-break spaces (U+202F) in dates/numbers; Inter renders them almost invisibly.
     .replace(/ /g, " ")
-    .split(/(```[\s\S]*?(?:```|$)|`[^`\n]*`)/g)
+    .split(/(```[\s\S]*?(?:```|$)|`[^`\n]*`|\$\$[\s\S]*?(?:\$\$|$))/g)
     .map((part, i) =>
       i % 2 === 1
         ? part
