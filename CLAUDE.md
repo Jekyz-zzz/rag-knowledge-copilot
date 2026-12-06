@@ -76,6 +76,6 @@ Next.js 14 App Router app with a single page (`app/page.tsx`) holding three Radi
 ## Project Specific Rules (DO NOT FORGET)
 
 1. **AI Providers:** This project strictly uses **Groq** (for Chat & LLM Judge) and **Google Gemini** (for Embeddings). NEVER suggest or use OpenAI APIs (no `OPENAI_API_KEY`, no `gpt-4o`).
-2. **Database:** Supabase pgvector. The embedding dimension is **3072** (do not change to 1536).
+2. **Database:** Supabase pgvector. The embedding dimension is **768** (`EMBEDDING_DIM` in `lib/embedder.ts`, `vector(768)` in `supabase/schema.sql`). Do not change it to 1536 or 3072.
 3. **Supabase Permissions:** If you encounter a `permission denied for table` error, remember that since late 2026, Supabase requires explicit `GRANT` commands for `service_role`. Do not just rely on RLS.
 4. **Ingestion Limits:** There is a strict 60,000 character limit per ingest to prevent Vercel Serverless Timeout and Gemini Rate Limits. Do not remove this guardrail.
