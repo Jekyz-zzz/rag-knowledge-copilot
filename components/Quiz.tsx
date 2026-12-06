@@ -9,12 +9,13 @@ import rehypeKatex from "rehype-katex";
 import { ArrowRight, Check, CircleAlert, LoaderCircle, Minus, RotateCcw, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { Eyebrow, Kicker, OutlineAction, TitleMark } from "@/components/editorial";
+import { ErrorLine, Eyebrow, Kicker, OutlineAction, TextAction, TitleMark } from "@/components/editorial";
 import { cn } from "@/lib/utils";
 import { normalizeMath } from "@/lib/markdown";
 import { CAPACITY_MESSAGE } from "@/lib/errors";
 import {
   BATCH_SIZE,
+  MAX_ESSAY_ANSWER_CHARS,
   MAX_TOPIC_CHARS,
   QUIZ_COUNTS,
   QUIZ_TYPES,
@@ -23,6 +24,8 @@ import {
   isTopicTooShort,
   type ChoiceQuestion,
   type EssayQuestion,
+  type GradeRequest,
+  type GradeResponse,
   type QuizBatchRequest,
   type QuizBatchResponse,
   type QuizCount,
@@ -348,42 +351,88 @@ function ChoiceView({
   );
 }
 
+/** Emerald for a strong answer, rose for a weak one, white in between: the quiz's right/wrong colors. */
+const scoreTone = (score: number) => (score >= 70 ? "text-emerald-400" : score < 40 ? "text-rose-400" : "text-zinc-50");
+
+/** The judge's verdict: a large serif score on the left, the feedback on the right, split by one rule. */
+function GradeBox({ score, feedback }: { score: number; feedback: string }) {
+  return (
+    <motion.div
+      {...FADE_IN}
+      role="status"
+      className="grid border border-zinc-800 bg-zinc-900/50 sm:grid-cols-[auto_minmax(0,1fr)]"
+    >
+      <div className="border-b border-zinc-800 p-6 sm:border-b-0 sm:border-r sm:pr-10">
+        <Eyebrow className="mb-4">Skor</Eyebrow>
+        <p className="flex items-baseline gap-1.5 leading-none">
+          <span className={cn("font-serif text-6xl tabular-nums tracking-tight", scoreTone(score))}>{score}</span>
+          <span className="font-mono text-xs text-zinc-500">/100</span>
+        </p>
+        {/* Hairline meter, like the similarity bar in Chat's sources. */}
+        <div className="relative mt-5 h-px w-28 bg-zinc-800">
+          <div className="absolute inset-y-0 left-0 bg-zinc-400" style={{ width: `${score}%` }} />
+        </div>
+      </div>
+      <div className="p-6">
+        <Eyebrow className="mb-4">Feedback</Eyebrow>
+        <p className="whitespace-pre-wrap text-sm leading-relaxed text-zinc-200">{feedback}</p>
+      </div>
+    </motion.div>
+  );
+}
+
 function EssayView({
   q,
   number,
   draft,
-  revealed,
+  grade,
   onDraft,
-  onReveal,
+  onSubmit,
+  onSkip,
 }: {
   q: EssayQuestion;
   number: number;
   draft: string;
-  revealed: boolean;
+  grade: EssayGrade | undefined;
   onDraft: (text: string) => void;
-  onReveal: () => void;
+  onSubmit: () => void;
+  onSkip: () => void;
 }) {
+  const grading = grade?.status === "grading";
+  const done = grade?.status === "graded" || grade?.status === "skipped";
+
   return (
     <div>
       <QuestionText question={q.question} />
       <label htmlFor={`essay-${number}`} className="mb-3 block">
         <Eyebrow>Your answer</Eyebrow>
       </label>
+      {/* Locked while grading and after: the score has to match the text it was given for. */}
       <textarea
         id={`essay-${number}`}
         value={draft}
         onChange={(e) => onDraft(e.target.value)}
-        readOnly={revealed}
+        readOnly={grading || done}
+        maxLength={MAX_ESSAY_ANSWER_CHARS}
         placeholder="Tulis jawabanmu di sini…"
         rows={6}
-        className="block w-full resize-y rounded-none border border-zinc-800 bg-transparent p-4 text-base leading-relaxed text-zinc-100 placeholder:text-zinc-600 focus:border-zinc-500 focus:outline-none read-only:text-zinc-400"
+        className="block w-full resize-y rounded-none border border-zinc-800 bg-transparent p-4 text-base leading-relaxed text-zinc-100 placeholder:text-zinc-600 focus:border-zinc-500 focus:outline-none read-only:text-zinc-400 read-only:focus:border-zinc-800"
       />
-      {!revealed ? (
-        <Button variant="outline" onClick={onReveal} className="mt-6 rounded-sm border-zinc-700 bg-transparent">
-          Lihat Jawaban Ideal
-        </Button>
+      {!done ? (
+        <div className="mt-6 space-y-4">
+          <div className="flex flex-wrap items-center gap-x-6 gap-y-3">
+            <OutlineAction onClick={onSubmit} busy={grading} busyLabel="Menilai jawaban…" disabled={!draft.trim()}>
+              Nilai Jawaban
+            </OutlineAction>
+            <TextAction onClick={onSkip} disabled={grading}>
+              Lewati, lihat jawaban ideal
+            </TextAction>
+          </div>
+          {grade?.status === "error" && <ErrorLine>{grade.message}</ErrorLine>}
+        </div>
       ) : (
         <div className="mt-8 space-y-4">
+          {grade?.status === "graded" && <GradeBox score={grade.score} feedback={grade.feedback} />}
           <NoteBox title="Jawaban ideal">
             <Md>{q.ideal_answer}</Md>
           </NoteBox>
@@ -404,6 +453,7 @@ function Results({
   topic,
   answers,
   drafts,
+  grades,
   requested,
   onRetry,
   onNewQuiz,
@@ -413,6 +463,7 @@ function Results({
   topic: string;
   answers: Record<number, number>;
   drafts: Record<number, string>;
+  grades: Record<number, EssayGrade>;
   requested: number;
   onRetry: () => void;
   onNewQuiz: () => void;
@@ -422,12 +473,24 @@ function Results({
   const total = questions.length;
   const score = questions.filter((q, i) => !isEssay(q) && answers[i] === q.correct_answer_index).length;
   const written = questions.filter((_, i) => drafts[i]?.trim()).length;
+  // Essays: the average over the graded answers; skipped ones are left out, not counted as 0.
+  const essayScores = questions.flatMap((_, i) => {
+    const g = grades[i];
+    return g?.status === "graded" ? [g.score] : [];
+  });
+  const average = essayScores.length
+    ? Math.round(essayScores.reduce((a, b) => a + b, 0) / essayScores.length)
+    : null;
 
   return (
     <div>
       <div className="border-b border-zinc-800 pb-10">
         <Eyebrow className="mb-6">Results · {TYPE_LABELS[type]}</Eyebrow>
-        {essay ? (
+        {essay && average !== null ? (
+          <p className="font-serif text-6xl tracking-tight text-zinc-50">
+            Score: <span className="tabular-nums">{average}/100</span>
+          </p>
+        ) : essay ? (
           <p className="font-serif text-6xl tracking-tight text-zinc-50">
             Answered: <span className="tabular-nums">{written}/{total}</span>
           </p>
@@ -438,7 +501,9 @@ function Results({
         )}
         <p className="mt-4 max-w-xl text-sm text-zinc-400">
           {essay
-            ? "Essay answers are not graded. Compare them with the ideal answers below."
+            ? average !== null
+              ? `Average of ${essayScores.length} graded answer${essayScores.length > 1 ? "s" : ""} out of ${total}`
+              : "No answer was graded. Compare yours with the ideal answers in the quiz."
             : `${Math.round((total ? score / total : 0) * 100)}% correct`}
           <span className="text-zinc-600"> · </span>
           <span className="text-zinc-500">{topic}</span>
@@ -471,11 +536,21 @@ function Results({
         <TableBody>
           {questions.map((q, i) => {
             const correct = !isEssay(q) && answers[i] === q.correct_answer_index;
+            const grade = grades[i];
             return (
               <TableRow key={i} className="border-zinc-800 align-top hover:bg-zinc-900/40">
                 <TableCell className="px-0 py-4">
                   {isEssay(q) ? (
-                    <Minus className="h-4 w-4 text-zinc-500" aria-label="Not graded" />
+                    grade?.status === "graded" ? (
+                      <span
+                        className={cn("font-mono text-sm tabular-nums", scoreTone(grade.score))}
+                        aria-label={`Score ${grade.score} of 100`}
+                      >
+                        {grade.score}
+                      </span>
+                    ) : (
+                      <Minus className="h-4 w-4 text-zinc-500" aria-label="Not graded" />
+                    )
                   ) : correct ? (
                     <Check className="h-4 w-4 text-emerald-400" aria-label="Correct" />
                   ) : (
@@ -582,6 +657,35 @@ async function requestBatch(
   return { startIndex, questions: json.questions, exhausted: json.exhausted === true };
 }
 
+/** Asks the LLM judge for a 0-100 score and short feedback on one essay answer. */
+async function requestGrade(body: GradeRequest, signal: AbortSignal): Promise<GradeResponse> {
+  let res: Response;
+  try {
+    res = await fetch("/api/quiz/grade", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      signal,
+    });
+  } catch (err) {
+    if (signal.aborted) throw err;
+    throw new BatchError(CAPACITY_MESSAGE, 0);
+  }
+  const json = (await res.json().catch(() => null)) as (Partial<GradeResponse> & Partial<QuizErrorResponse>) | null;
+  if (!res.ok || !json || typeof json.score !== "number" || typeof json.feedback !== "string") {
+    const fallback = res.status === 429 || res.status >= 500 ? CAPACITY_MESSAGE : `Request failed (${res.status})`;
+    throw new BatchError(json?.error ?? fallback, res.status);
+  }
+  return { score: json.score, feedback: json.feedback };
+}
+
+/** Where one essay answer stands. "skipped" shows the ideal answer without a score. */
+type EssayGrade =
+  | { status: "grading" }
+  | { status: "graded"; score: number; feedback: string }
+  | { status: "error"; message: string }
+  | { status: "skipped" };
+
 // Rate limits clear in about a minute: back off longer on 429 than on a network blip.
 const retryDelay = (err: unknown, attempt: number) =>
   (err instanceof BatchError && err.status === 429 ? 10_000 : 3_000) * attempt;
@@ -611,7 +715,8 @@ export default function Quiz() {
   // Progress, keyed by question index.
   const [answers, setAnswers] = useState<Record<number, number>>({});
   const [drafts, setDrafts] = useState<Record<number, string>>({});
-  const [revealed, setRevealed] = useState<Record<number, boolean>>({});
+  const [grades, setGrades] = useState<Record<number, EssayGrade>>({});
+  const gradeRef = useRef<AbortController | null>(null);
 
   // First batch (blocks the form) and background prefetch (never blocks).
   const [starting, setStarting] = useState(false);
@@ -638,6 +743,7 @@ export default function Quiz() {
     () => () => {
       startRef.current?.abort();
       bgRef.current?.abort();
+      gradeRef.current?.abort();
       if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
     },
     []
@@ -646,7 +752,10 @@ export default function Quiz() {
   function resetProgress() {
     setAnswers({});
     setDrafts({});
-    setRevealed({});
+    // A grade still in flight belongs to the answers being cleared.
+    gradeRef.current?.abort();
+    gradeRef.current = null;
+    setGrades({});
   }
 
   async function generate(e: FormEvent) {
@@ -748,7 +857,12 @@ export default function Quiz() {
 
   const total = session ? (exhausted ? questionQueue.length : session.total) : 0;
   const q = questionQueue[current] as QuizQuestion | undefined;
-  const answered = q ? (isEssay(q) ? revealed[current] === true : answers[current] !== undefined) : false;
+  const essayStatus = grades[current]?.status;
+  const answered = q
+    ? isEssay(q)
+      ? essayStatus === "graded" || essayStatus === "skipped"
+      : answers[current] !== undefined
+    : false;
   const isLast = current >= total - 1;
   const nextBuffered = current + 1 < questionQueue.length;
   // Only when the user outruns the prefetch does Next have to wait.
@@ -767,6 +881,47 @@ export default function Quiz() {
     resetProgress();
     setCurrent(0);
     setShowResults(false);
+  }
+
+  /** Sends the current essay answer to the judge. On failure the answer stays editable and can be resubmitted. */
+  async function submitEssay() {
+    const index = current;
+    const question = questionQueue[index];
+    const userAnswer = (drafts[index] ?? "").trim();
+    if (!question || !isEssay(question) || !userAnswer || gradeRef.current) return;
+    const status = grades[index]?.status;
+    if (status === "graded" || status === "skipped") return;
+
+    const controller = new AbortController();
+    gradeRef.current = controller;
+    setGrades((prev) => ({ ...prev, [index]: { status: "grading" } }));
+    try {
+      const grade = await requestGrade(
+        {
+          question: question.question,
+          userAnswer,
+          idealAnswer: question.ideal_answer,
+          keyPoints: question.explanation,
+        },
+        controller.signal
+      );
+      if (controller.signal.aborted) return;
+      setGrades((prev) => ({ ...prev, [index]: { status: "graded", ...grade } }));
+    } catch (err) {
+      // Aborted by Quit / Play Again / leaving the tab: resetProgress already cleared the grades.
+      if (controller.signal.aborted) return;
+      const message = err instanceof Error && err.message ? err.message : CAPACITY_MESSAGE;
+      setGrades((prev) => ({ ...prev, [index]: { status: "error", message } }));
+    } finally {
+      if (gradeRef.current === controller) gradeRef.current = null;
+    }
+  }
+
+  /** Moves on without a score: shows the ideal answer (e.g. the user does not know, or grading keeps failing). */
+  function skipEssay() {
+    const status = grades[current]?.status;
+    if (status === "grading" || status === "graded") return;
+    setGrades((prev) => ({ ...prev, [current]: { status: "skipped" } }));
   }
 
   // --- Render-only helpers (no fetching logic below) ---------------------------------------
@@ -1012,6 +1167,7 @@ export default function Quiz() {
               topic={session.topic}
               answers={answers}
               drafts={drafts}
+              grades={grades}
               requested={session.total}
               onRetry={retry}
               onNewQuiz={newQuiz}
@@ -1063,9 +1219,10 @@ export default function Quiz() {
                     q={q}
                     number={current + 1}
                     draft={drafts[current] ?? ""}
-                    revealed={revealed[current] === true}
+                    grade={grades[current]}
                     onDraft={(text) => setDrafts((prev) => ({ ...prev, [current]: text }))}
-                    onReveal={() => setRevealed((prev) => ({ ...prev, [current]: true }))}
+                    onSubmit={() => void submitEssay()}
+                    onSkip={skipEssay}
                   />
                 ) : (
                   <ChoiceView
@@ -1085,7 +1242,7 @@ export default function Quiz() {
                   <span className="text-amber-400">No more distinct questions in the documents. This is the last one.</span>
                 ) : !answered ? (
                   <span className="text-zinc-500">
-                    {isEssay(q) ? "Reveal the ideal answer to continue." : `Choose an answer, or press ${keysHint}.`}
+                    {isEssay(q) ? "Submit your answer for grading, or skip it, to continue." : `Choose an answer, or press ${keysHint}.`}
                   </span>
                 ) : (
                   <span className="hidden text-zinc-500 sm:inline">Press Enter to continue.</span>

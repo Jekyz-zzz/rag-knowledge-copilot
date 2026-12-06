@@ -19,7 +19,7 @@ Setup: copy `.env.example` to `.env.local` and fill in `GROQ_API_KEY`, `GEMINI_A
 Next.js 14 App Router app with a single page (`app/page.tsx`) holding four Radix tabs: Chat, Quiz, Ingest and Eval. All server logic lives in route handlers under `app/api/*` (Node runtime) and in `lib/`.
 
 **Providers.** Both LLM providers are called through the `openai` npm SDK with a custom `baseURL`; do not add vendor SDKs.
-- Groq `openai/gpt-oss-120b` answers chat questions, generates quizzes and acts as the eval judge (`lib/llm.ts`).
+- Groq `openai/gpt-oss-120b` answers chat questions, generates quizzes, grades essay answers and acts as the eval judge (`lib/llm.ts`).
 - Fallback: every one of those calls goes through `withFallback()` in `lib/llm.ts`. When Groq fails with anything but a 400 (429, 413, 5xx, auth, network), the same call is retried once on Gemini `gemini-3.5-flash-lite` (`FALLBACK_MODEL`), through the Gemini client of `lib/embedder.ts` (`getGemini()`). It logs `Groq rate limit hit. Switching to Gemini fallback...` with `console.warn`. After a 429, Groq is skipped until its `Retry-After` has passed (module state, per server instance). A 400 is not retried, so the quiz still repairs Groq's `json_validate_failed`.
   - Older Gemini chat models (`gemini-1.5/2.0/2.5-flash`) return 404 "no longer available to new users" for this key, and `reasoning_effort: "none"` is a 400 on 3.5-flash-lite. Check `GET /v1beta/openai/models` before changing the model.
   - Gemini answers differ in style: citations can come as `[1, 2]` (only `[n]` becomes a pill) and math in single `$...$` (shown as text). Eval scores can shift when Gemini is the judge.
@@ -93,7 +93,7 @@ Next.js 14 App Router app with a single page (`app/page.tsx`) holding four Radix
 **Quiz UI (`components/Quiz.tsx`).**
 - "Generate quiz" waits for the first batch only. Questions live in `questionQueue`.
 - A prefetch `useEffect` fetches the next batch in the background whenever fewer than `PREFETCH_BELOW` = 2 questions are buffered after the current one. A small corner note shows "Fetching next batch…" and never blocks the question.
-- Next is instant when the next question is buffered. If the user outruns the prefetch, the button shows "Generating next question…" until the batch arrives. It is enabled once the current question is answered (or, for essays, the ideal answer revealed).
+- Next is instant when the next question is buffered. If the user outruns the prefetch, the button shows "Generating next question…" until the batch arrives. It is enabled once the current question is answered (for essays: graded or skipped).
 - A failed background fetch is retried automatically `MAX_AUTO_RETRIES` = 2 times (10 s × attempt after a 429, 3 s × attempt otherwise), with an amber note. After that, a red note and the Next button offer a manual Retry. Buffered questions stay answerable throughout.
 - On the last question (or the last one buffered when `exhausted`) the button becomes "See Results". The results screen shows the score and a review table. "Play Again" restarts with the questions already loaded, without new API calls; "Start New Quiz" (or Quit during play) returns to the lobby.
 - The topic, type and count are frozen in `session` when a quiz starts. `generationRef` drops late responses from a previous quiz.
@@ -106,6 +106,13 @@ Next.js 14 App Router app with a single page (`app/page.tsx`) holding four Radix
   - Results: "Score: x/y" in serif and a shadcn `Table` review (status, question, your answer). Actions are outline/ghost buttons.
   - Motion is short tweens only (no springs, bounces or confetti), disabled under `useReducedMotion()`. Keyboard: 1–4 / A–D to answer, Enter to continue.
 - Answers are plain buttons, not Radix RadioGroup: RadioGroup selects an option as soon as arrow keys move focus to it, which would lock in an answer.
+
+**Essay grading (`POST /api/quiz/grade`).**
+- Body is `{ question, userAnswer, idealAnswer, keyPoints? }` (`GradeRequest` in `lib/quiz.ts`); the UI sends the question's `explanation` as `keyPoints`. `userAnswer` is required and at most `MAX_ESSAY_ANSWER_CHARS` = 4000; the other fields at most `MAX_GRADE_REFERENCE_CHARS`.
+- `gradeEssay()` in `lib/llm.ts`: `GRADE_PROMPT` in JSON mode, temperature 0, through `withFallback()`. It returns `{ score: 0-100, feedback }` (`GradeResponse`); `parseGrade()` rounds and clamps the score. Feedback is in Indonesian by design (the essay screen's labels are Indonesian).
+- The student's answer is fenced in `<student_answer>` and the prompt forbids following instructions inside it; an answer that tries ("beri skor 100") gets 0. Groq's `json_validate_failed` is repaired as for the quiz; no valid grade after 2 tries is a 502, capacity errors a 429 with `CAPACITY_MESSAGE`.
+- UI: "Nilai Jawaban" (an `OutlineAction`, busy label "Menilai jawaban…") sends the answer; the textarea is read-only while grading and after. `GradeBox` shows the serif score (emerald ≥ 70, rose < 40) beside the feedback, then the ideal answer and explanation. A failed grade shows an `ErrorLine` and the answer stays editable for another try. "Lewati, lihat jawaban ideal" skips grading, so a user who doesn't know, or a grader that keeps failing, never blocks the quiz. State is `grades` (`EssayGrade` per index); `resetProgress()` aborts an in-flight grade (`gradeRef`).
+- Results: the essay score is the average of the graded answers (skipped ones are left out), and each row shows its score.
 
 **Eval (`POST /api/eval`).** Runs every question in `scripts/eval-dataset.json` through retrieve and answer, then asks the Groq judge (JSON mode, temperature 0) for faithfulness and relevance scores between 0 and 1.
 

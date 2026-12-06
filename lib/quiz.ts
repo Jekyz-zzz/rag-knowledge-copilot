@@ -189,3 +189,34 @@ export function parseQuestion(raw: unknown, type: QuizType): QuizQuestion | null
 
 /** Case- and whitespace-insensitive key, used to reject a question that repeats an earlier one verbatim. */
 export const questionKey = (text: string): string => text.toLowerCase().replace(/\s+/g, " ").trim();
+
+// --- Essay grading (POST /api/quiz/grade) --------------------------------------------------------
+
+/** Longest essay answer accepted for grading; the textarea enforces it too. */
+export const MAX_ESSAY_ANSWER_CHARS = 4000;
+/** Cap for the question / ideal answer / key points sent back for grading (they come from the model). */
+export const MAX_GRADE_REFERENCE_CHARS = 4000;
+
+export interface GradeRequest {
+  question: string;
+  userAnswer: string;
+  idealAnswer: string;
+  /** The question's `explanation`: the key points a good answer must mention. Optional. */
+  keyPoints?: string;
+}
+
+/** `score` is an integer from 0 to 100; `feedback` is short and in Indonesian. */
+export interface GradeResponse {
+  score: number;
+  feedback: string;
+}
+
+/** Validates the grader's JSON. A score given as "85" or 85.4 is accepted and rounded; out of range is clamped. */
+export function parseGrade(raw: unknown): GradeResponse | null {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const n = typeof obj.score === "number" ? obj.score : typeof obj.score === "string" ? Number(obj.score) : NaN;
+  const feedback = typeof obj.feedback === "string" ? obj.feedback.trim() : "";
+  if (!Number.isFinite(n) || !feedback) return null;
+  return { score: Math.round(Math.min(100, Math.max(0, n))), feedback };
+}
