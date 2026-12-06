@@ -78,8 +78,16 @@ Next.js 14 App Router app with a single page (`app/page.tsx`) holding four Radix
 - A prefetch `useEffect` fetches the next batch in the background whenever fewer than `PREFETCH_BELOW` = 2 questions are buffered after the current one. A small corner pill shows "Fetching next batch…" and never blocks the question.
 - Next is instant when the next question is buffered. If the user outruns the prefetch, the button shows "Generating next question…" until the batch arrives. It is enabled once the current question is answered (or, for essays, the ideal answer revealed).
 - A failed background fetch is retried automatically `MAX_AUTO_RETRIES` = 2 times (10 s × attempt after a 429, 3 s × attempt otherwise), with an amber pill. After that, a red pill and the Next button offer a manual Retry. Buffered questions stay answerable throughout.
-- On the last question (or the last one buffered when `exhausted`) the button becomes "See Results", which shows the score and a per-question review. "Coba Lagi" restarts with the questions already loaded, without new API calls.
-- The topic, type and count are frozen in `session` when a quiz starts. `generationRef` drops late responses from a previous quiz. Slides use framer-motion `AnimatePresence mode="wait"`.
+- On the last question (or the last one buffered when `exhausted`) the button becomes "See Results". The results screen shows a large counted-up score, a glow, confetti at 60% or more, and a per-question review. "Coba Lagi" restarts with the questions already loaded, without new API calls; "New quiz" (or the X in the HUD) returns to the lobby.
+- The topic, type and count are frozen in `session` when a quiz starts. `generationRef` drops late responses from a previous quiz.
+- The file is split into a logic block (`Session` through `retry()`: fetching, buffer, prefetch, retries) and a render layer. A visual change should not need to touch the logic block.
+- Game-style render layer:
+  - Screens: lobby, quiz, results.
+  - One question per screen on a glass card with a gradient border (`GlassCard`). The HUD shows the gradient progress bar, a streak and the score.
+  - Answers are big buttons: emerald when correct, rose plus a shake when wrong, and the right one lights up.
+  - Keyboard: 1–4 / A–D to answer, Enter to continue.
+  - framer-motion springs for slides (`AnimatePresence mode="wait"`), buttons and feedback. Shake and confetti are skipped when `useReducedMotion()` is set.
+- Answers are plain buttons, not Radix RadioGroup: RadioGroup selects an option as soon as arrow keys move focus to it, which would lock in an answer.
 
 **Eval (`POST /api/eval`).** Runs every question in `scripts/eval-dataset.json` through retrieve and answer, then asks the Groq judge (JSON mode, temperature 0) for faithfulness and relevance scores between 0 and 1.
 
