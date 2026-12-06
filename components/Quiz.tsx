@@ -28,6 +28,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import { normalizeMath } from "@/lib/markdown";
 import {
+  BATCH_SIZE,
   MAX_TOPIC_CHARS,
   QUIZ_COUNTS,
   isEssay,
@@ -35,11 +36,11 @@ import {
   isQuizType,
   type ChoiceQuestion,
   type EssayQuestion,
+  type QuizBatchRequest,
+  type QuizBatchResponse,
   type QuizCount,
   type QuizErrorResponse,
   type QuizQuestion,
-  type QuizQuestionRequest,
-  type QuizQuestionResponse,
   type QuizType,
 } from "@/lib/quiz";
 
@@ -318,24 +319,38 @@ function Results({
 
 // --- Quiz --------------------------------------------------------------------------------------
 
-/** Settings frozen when a quiz starts, so changing the selects mid-quiz does not affect later questions. */
+/** Settings frozen when a quiz starts, so changing the selects mid-quiz does not affect later batches. */
 interface Session {
   topic: string;
   type: QuizType;
   total: QuizCount;
 }
 
-async function requestQuestion(
+/** Prefetch the next batch once fewer than this many questions are buffered after the current one. */
+const PREFETCH_BELOW = 2;
+/** Automatic retries of a failed background fetch before the user has to press Retry. */
+const MAX_AUTO_RETRIES = 2;
+
+class BatchError extends Error {
+  constructor(
+    message: string,
+    readonly status: number
+  ) {
+    super(message);
+  }
+}
+
+async function requestBatch(
   session: Session,
-  index: number,
+  startIndex: number,
   previous: string[],
   signal: AbortSignal
-): Promise<QuizQuestion | "exhausted"> {
-  const body: QuizQuestionRequest = {
+): Promise<QuizBatchResponse> {
+  const body: QuizBatchRequest = {
     topic: session.topic,
     type: session.type,
-    questionIndex: index,
-    totalQuestions: session.total,
+    count: Math.min(BATCH_SIZE, session.total - startIndex),
+    startIndex,
     previousQuestions: previous,
   };
   const res = await fetch("/api/quiz", {
@@ -345,12 +360,17 @@ async function requestQuestion(
     signal,
   });
   const json = (await res.json().catch(() => null)) as
-    | (Partial<QuizQuestionResponse> & Partial<QuizErrorResponse>)
+    | (Partial<QuizBatchResponse> & Partial<QuizErrorResponse>)
     | null;
-  if (res.status === 422 && json?.code === "exhausted") return "exhausted";
-  if (!res.ok || !json?.question) throw new Error(json?.error ?? `Request failed (${res.status})`);
-  return json.question;
+  if (!res.ok || !json || !Array.isArray(json.questions)) {
+    throw new BatchError(json?.error ?? `Request failed (${res.status})`, res.status);
+  }
+  return { startIndex, questions: json.questions, exhausted: json.exhausted === true };
 }
+
+// Groq's limit is per minute: back off longer on 429 than on a network blip.
+const retryDelay = (err: unknown, attempt: number) =>
+  (err instanceof BatchError && err.status === 429 ? 10_000 : 3_000) * attempt;
 
 const SLIDE = {
   initial: { opacity: 0, x: 24 },
@@ -359,47 +379,62 @@ const SLIDE = {
   transition: { duration: 0.22, ease: "easeOut" },
 } as const;
 
+interface BackgroundError {
+  message: string;
+  /** True while an automatic retry is scheduled. */
+  retrying: boolean;
+}
+
 export default function Quiz() {
   // Form
   const [topic, setTopic] = useState("");
   const [count, setCount] = useState<QuizCount>(3);
   const [type, setType] = useState<QuizType>("mcq");
 
-  // Quiz: questions are fetched one at a time, on demand.
+  // Quiz: questions arrive in batches into a buffer; the next batch is prefetched in the background.
   const [session, setSession] = useState<Session | null>(null);
-  const [questions, setQuestions] = useState<QuizQuestion[]>([]);
+  const [questionQueue, setQuestionQueue] = useState<QuizQuestion[]>([]);
   const [current, setCurrent] = useState(0);
   const [exhausted, setExhausted] = useState(false); // the documents ran out before `total` questions
   const [showResults, setShowResults] = useState(false);
-  // Bumped per quiz so slide keys differ even for an identical topic.
+  // Bumped per quiz: keys the slides, and lets a late background response from an old quiz be ignored.
   const [generation, setGeneration] = useState(0);
+  const generationRef = useRef(0);
 
   // Progress, keyed by question index.
   const [answers, setAnswers] = useState<Record<number, number>>({});
   const [drafts, setDrafts] = useState<Record<number, string>>({});
   const [revealed, setRevealed] = useState<Record<number, boolean>>({});
 
-  const [loading, setLoading] = useState<"first" | "next" | null>(null);
+  // First batch (blocks the form) and background prefetch (never blocks).
+  const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [nextError, setNextError] = useState<string | null>(null);
-  const abortRef = useRef<AbortController | null>(null);
+  const [fetchingMore, setFetchingMore] = useState(false);
+  const [bgError, setBgError] = useState<BackgroundError | null>(null);
+  const startRef = useRef<AbortController | null>(null);
+  const bgRef = useRef<AbortController | null>(null);
+  const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const autoRetriesRef = useRef(0);
 
-  // Radix Tabs unmount inactive tabs: drop an in-flight request when the user leaves.
-  useEffect(() => () => abortRef.current?.abort(), []);
-
-  function begin(kind: "first" | "next"): AbortController {
-    abortRef.current?.abort();
-    const controller = new AbortController();
-    abortRef.current = controller;
-    setLoading(kind);
-    return controller;
+  function stopBackground() {
+    bgRef.current?.abort();
+    bgRef.current = null;
+    if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
+    retryTimerRef.current = null;
+    autoRetriesRef.current = 0;
+    setFetchingMore(false);
+    setBgError(null);
   }
 
-  function end(controller: AbortController) {
-    if (abortRef.current !== controller) return;
-    abortRef.current = null;
-    setLoading(null);
-  }
+  // Radix Tabs unmount inactive tabs: drop in-flight requests and timers when the user leaves.
+  useEffect(
+    () => () => {
+      startRef.current?.abort();
+      bgRef.current?.abort();
+      if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
+    },
+    []
+  );
 
   function resetProgress() {
     setAnswers({});
@@ -410,80 +445,119 @@ export default function Quiz() {
   async function generate(e: FormEvent) {
     e.preventDefault();
     const t = topic.trim();
-    if (!t || loading) return;
+    if (!t || starting) return;
 
     const next: Session = { topic: t, type, total: count };
-    const controller = begin("first");
+    startRef.current?.abort();
+    stopBackground();
+    const controller = new AbortController();
+    startRef.current = controller;
+    generationRef.current += 1;
+    const gen = generationRef.current;
+
+    setStarting(true);
     setError(null);
-    setNextError(null);
     setSession(null);
-    setQuestions([]);
+    setQuestionQueue([]);
     setCurrent(0);
     setExhausted(false);
     setShowResults(false);
     resetProgress();
 
     try {
-      // Only the first question now; the rest are fetched when the user clicks Next Question.
-      const q = await requestQuestion(next, 0, [], controller.signal);
-      if (q === "exhausted") throw new Error("No documents match this topic.");
+      // The first batch is the only wait; later batches are prefetched while the user answers.
+      const batch = await requestBatch(next, 0, [], controller.signal);
+      if (gen !== generationRef.current) return;
+      if (batch.questions.length === 0) throw new Error("No questions could be generated for this topic.");
       setSession(next);
-      setQuestions([q]);
-      setGeneration((g) => g + 1);
+      setQuestionQueue(batch.questions.slice(0, next.total));
+      setExhausted(batch.exhausted);
+      setGeneration(gen);
     } catch (err) {
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted || gen !== generationRef.current) return;
       setError(err instanceof Error ? err.message : "Something went wrong");
     } finally {
-      end(controller);
+      if (startRef.current === controller) {
+        startRef.current = null;
+        setStarting(false);
+      }
     }
   }
 
-  const total = session ? (exhausted ? questions.length : session.total) : 0;
-  const q = questions[current] as QuizQuestion | undefined;
+  async function fetchMore() {
+    if (!session || bgRef.current) return;
+    const s = session;
+    const gen = generationRef.current;
+    const startIndex = questionQueue.length;
+    const previous = questionQueue.map((q) => q.question);
+    const controller = new AbortController();
+    bgRef.current = controller;
+    setFetchingMore(true);
+
+    try {
+      const batch = await requestBatch(s, startIndex, previous, controller.signal);
+      if (gen !== generationRef.current) return;
+      autoRetriesRef.current = 0;
+      // Append only if nothing else was appended meanwhile, and never past the quiz length.
+      setQuestionQueue((prev) => (prev.length === startIndex ? [...prev, ...batch.questions].slice(0, s.total) : prev));
+      if (batch.exhausted) setExhausted(true);
+    } catch (err) {
+      if (controller.signal.aborted || gen !== generationRef.current) return;
+      const message = err instanceof Error ? err.message : "Something went wrong";
+      const attempt = ++autoRetriesRef.current;
+      if (attempt <= MAX_AUTO_RETRIES) {
+        setBgError({ message, retrying: true });
+        // Clearing the error re-runs the prefetch effect below.
+        retryTimerRef.current = setTimeout(() => {
+          retryTimerRef.current = null;
+          setBgError(null);
+        }, retryDelay(err, attempt));
+      } else {
+        setBgError({ message, retrying: false });
+      }
+    } finally {
+      if (bgRef.current === controller) {
+        bgRef.current = null;
+        setFetchingMore(false);
+      }
+    }
+  }
+
+  function retryNow() {
+    if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
+    retryTimerRef.current = null;
+    autoRetriesRef.current = 0;
+    setBgError(null);
+  }
+
+  // Prefetch: keep at least PREFETCH_BELOW questions buffered ahead of the current one.
+  const buffered = questionQueue.length - (current + 1);
+  const needMore = session !== null && !exhausted && questionQueue.length < session.total;
+  useEffect(() => {
+    if (!needMore || fetchingMore || bgError || buffered >= PREFETCH_BELOW) return;
+    void fetchMore();
+    // fetchMore reads the latest state when it runs; the listed values decide whether it should.
+  }, [needMore, fetchingMore, bgError, buffered]);
+
+  const total = session ? (exhausted ? questionQueue.length : session.total) : 0;
+  const q = questionQueue[current] as QuizQuestion | undefined;
   const answered = q ? (isEssay(q) ? revealed[current] === true : answers[current] !== undefined) : false;
   const isLast = current >= total - 1;
+  const nextBuffered = current + 1 < questionQueue.length;
+  // Only when the user outruns the prefetch does Next have to wait.
+  const waitingForBatch = !isLast && !nextBuffered;
 
-  async function goNext() {
-    if (!session || loading) return;
-    setNextError(null);
-    const target = current + 1;
-
-    // After "Coba Lagi" the questions are already loaded: just move on.
-    if (target < questions.length) {
-      setCurrent(target);
-      return;
-    }
-    if (target >= total) {
+  function goNext() {
+    if (!answered) return;
+    if (isLast) {
       setShowResults(true);
       return;
     }
-
-    const controller = begin("next");
-    try {
-      const nextQ = await requestQuestion(
-        session,
-        target,
-        questions.map((x) => x.question),
-        controller.signal
-      );
-      if (nextQ === "exhausted") {
-        // The current question becomes the last one; the button turns into "See Results".
-        setExhausted(true);
-        return;
-      }
-      setQuestions((prev) => [...prev, nextQ]);
-      setCurrent(target);
-    } catch (err) {
-      if (controller.signal.aborted) return;
-      setNextError(err instanceof Error ? err.message : "Something went wrong");
-    } finally {
-      end(controller);
-    }
+    if (nextBuffered) setCurrent((c) => c + 1);
   }
 
   function retry() {
     resetProgress();
-    setNextError(null);
     setCurrent(0);
     setShowResults(false);
   }
@@ -498,8 +572,9 @@ export default function Quiz() {
             <GraduationCap className="h-4 w-4 text-indigo-400" /> Quiz Mode
           </CardTitle>
           <CardDescription>
-            Generates questions from your ingested documents, one at a time. Multiple-choice and true/false answers are
-            checked right away; essay answers are compared with an ideal answer.
+            Generates questions from your ingested documents in batches of {BATCH_SIZE}, fetching the next batch while
+            you answer. Multiple-choice and true/false answers are checked right away; essay answers are compared with
+            an ideal answer.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-3">
@@ -509,7 +584,7 @@ export default function Quiz() {
               onChange={(e) => setTopic(e.target.value)}
               placeholder="e.g. Buatkan kuis tentang sejarah AI"
               maxLength={MAX_TOPIC_CHARS}
-              disabled={loading !== null}
+              disabled={starting}
               aria-label="Quiz topic"
               className="border-zinc-800 bg-zinc-950/60 md:flex-1"
             />
@@ -520,7 +595,7 @@ export default function Quiz() {
                   const n = Number(v);
                   if (isQuizCount(n)) setCount(n);
                 }}
-                disabled={loading !== null}
+                disabled={starting}
               >
                 <SelectTrigger aria-label="Jumlah soal" className="w-[104px] border-zinc-800 bg-zinc-950/60">
                   <SelectValue />
@@ -538,7 +613,7 @@ export default function Quiz() {
                 onValueChange={(v) => {
                   if (isQuizType(v)) setType(v);
                 }}
-                disabled={loading !== null}
+                disabled={starting}
               >
                 <SelectTrigger
                   aria-label="Tipe kuis"
@@ -557,15 +632,17 @@ export default function Quiz() {
             </div>
             <Button
               type="submit"
-              disabled={loading !== null || !topic.trim()}
+              disabled={starting || !topic.trim()}
               className="shrink-0 bg-indigo-500 text-white shadow-lg shadow-indigo-500/25 hover:bg-indigo-400"
             >
-              {loading === "first" ? <LoaderCircle className="animate-spin" /> : <Sparkles />}
-              {loading === "first" ? "Generating…" : "Generate quiz"}
+              {starting ? <LoaderCircle className="animate-spin" /> : <Sparkles />}
+              {starting ? "Generating…" : "Generate quiz"}
             </Button>
           </form>
-          {loading === "first" && (
-            <p className="text-sm text-muted-foreground">Retrieving relevant chunks and writing the first question…</p>
+          {starting && (
+            <p className="text-sm text-muted-foreground">
+              Retrieving relevant chunks and writing the first {Math.min(BATCH_SIZE, count)} questions…
+            </p>
           )}
           {error && (
             <p role="alert" className="flex items-start gap-2 text-sm text-red-400">
@@ -587,9 +664,16 @@ export default function Quiz() {
                 </span>
                 <span>{TYPE_LABELS[session.type]}</span>
               </div>
-              <div className="h-1.5 overflow-hidden rounded-full bg-zinc-800">
+              {/* Light bar: questions loaded into the buffer. Solid bar: the current question. */}
+              <div className="relative h-1.5 overflow-hidden rounded-full bg-zinc-800">
                 <motion.div
-                  className="h-full rounded-full bg-indigo-500"
+                  className="absolute inset-y-0 left-0 rounded-full bg-indigo-500/25"
+                  initial={false}
+                  animate={{ width: `${(questionQueue.length / total) * 100}%` }}
+                  transition={{ duration: 0.35, ease: "easeOut" }}
+                />
+                <motion.div
+                  className="absolute inset-y-0 left-0 rounded-full bg-indigo-500"
                   initial={false}
                   animate={{ width: `${((current + 1) / total) * 100}%` }}
                   transition={{ duration: 0.35, ease: "easeOut" }}
@@ -602,7 +686,7 @@ export default function Quiz() {
             <motion.div key={slideKey} {...SLIDE}>
               {showResults ? (
                 <Results
-                  questions={questions}
+                  questions={questionQueue}
                   type={session.type}
                   answers={answers}
                   drafts={drafts}
@@ -633,12 +717,7 @@ export default function Quiz() {
           {!showResults && (
             <div className="flex flex-col-reverse gap-3 sm:flex-row sm:items-center sm:justify-between">
               <div className="min-h-5 text-sm">
-                {nextError ? (
-                  <p role="alert" className="flex items-start gap-2 text-red-400">
-                    <CircleAlert className="mt-0.5 h-4 w-4 shrink-0" />
-                    {nextError}
-                  </p>
-                ) : exhausted && isLast ? (
+                {exhausted && isLast ? (
                   <p className="text-amber-400/90">
                     No more distinct questions in the matching documents. This is the last one.
                   </p>
@@ -648,29 +727,83 @@ export default function Quiz() {
                   </p>
                 ) : null}
               </div>
-              <Button
-                onClick={goNext}
-                disabled={!answered || loading !== null}
-                className="shrink-0 bg-indigo-500 text-white shadow-lg shadow-indigo-500/25 hover:bg-indigo-400"
-              >
-                {loading === "next" ? (
-                  <>
-                    <LoaderCircle className="animate-spin" /> Generating next question…
-                  </>
-                ) : isLast ? (
-                  <>
-                    <Trophy /> See Results
-                  </>
-                ) : (
-                  <>
-                    Next Question <ArrowRight />
-                  </>
-                )}
-              </Button>
+              {waitingForBatch && bgError && !fetchingMore ? (
+                <Button
+                  onClick={retryNow}
+                  className="shrink-0 bg-indigo-500 text-white shadow-lg shadow-indigo-500/25 hover:bg-indigo-400"
+                >
+                  <RotateCcw /> Retry loading
+                </Button>
+              ) : (
+                <Button
+                  onClick={goNext}
+                  disabled={!answered || waitingForBatch}
+                  className="shrink-0 bg-indigo-500 text-white shadow-lg shadow-indigo-500/25 hover:bg-indigo-400"
+                >
+                  {waitingForBatch ? (
+                    <>
+                      <LoaderCircle className="animate-spin" /> Generating next question…
+                    </>
+                  ) : isLast ? (
+                    <>
+                      <Trophy /> See Results
+                    </>
+                  ) : (
+                    <>
+                      Next Question <ArrowRight />
+                    </>
+                  )}
+                </Button>
+              )}
             </div>
           )}
         </div>
       )}
+
+      {/* Background-fetch status: a small corner pill that never blocks the current question. */}
+      <AnimatePresence>
+        {session && (fetchingMore || bgError) && (
+          <motion.div
+            key={fetchingMore ? "fetching" : "error"}
+            initial={{ opacity: 0, y: 8 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: 8 }}
+            transition={{ duration: 0.2, ease: "easeOut" }}
+            role="status"
+            className={cn(
+              "fixed bottom-4 right-4 z-50 flex max-w-xs items-center gap-2 rounded-full border px-3 py-1.5 text-xs shadow-lg backdrop-blur",
+              fetchingMore
+                ? "border-zinc-700 bg-zinc-900/90 text-zinc-300"
+                : bgError?.retrying
+                  ? "border-amber-500/40 bg-zinc-900/90 text-amber-300"
+                  : "border-red-500/40 bg-zinc-900/90 text-red-300"
+            )}
+          >
+            {fetchingMore ? (
+              <>
+                <LoaderCircle className="h-3.5 w-3.5 shrink-0 animate-spin" /> Fetching next batch…
+              </>
+            ) : bgError?.retrying ? (
+              <>
+                <CircleAlert className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate" title={bgError.message}>
+                  {bgError.message} Retrying soon…
+                </span>
+              </>
+            ) : (
+              <>
+                <CircleAlert className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate" title={bgError?.message}>
+                  Couldn&apos;t load more questions.
+                </span>
+                <button type="button" onClick={retryNow} className="shrink-0 font-medium underline underline-offset-2">
+                  Retry
+                </button>
+              </>
+            )}
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }

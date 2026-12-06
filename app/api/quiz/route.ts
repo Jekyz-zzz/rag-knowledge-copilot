@@ -1,26 +1,27 @@
 import { NextResponse } from "next/server";
 import OpenAI from "openai";
 import { retrieve } from "@/lib/retriever";
-import { generateQuizQuestion } from "@/lib/llm";
+import { generateQuizBatch } from "@/lib/llm";
 import {
+  MAX_BATCH_SIZE,
   MAX_PREVIOUS_CHARS,
+  MAX_QUIZ_QUESTIONS,
   MAX_TOPIC_CHARS,
-  QUIZ_COUNTS,
   QUIZ_TYPES,
   isEssay,
-  isQuizCount,
   isQuizType,
   type ChoiceQuestion,
+  type QuizBatchResponse,
   type QuizErrorResponse,
   type QuizQuestion,
-  type QuizQuestionResponse,
 } from "@/lib/quiz";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
 
-// Longer quizzes need more material to stay distinct, but every chunk is resent with every question.
-const chunksFor = (total: number) => (total <= 3 ? 5 : total <= 5 ? 6 : 8);
+// The first three questions need little material; later batches need more to stay distinct.
+// Every chunk is resent with every batch, so this is a token trade-off.
+const chunksFor = (startIndex: number, count: number) => (startIndex + count <= 3 ? 5 : 8);
 
 // Models tend to put the correct answer first; shuffle so it is not always option A.
 function shuffleOptions(q: ChoiceQuestion): ChoiceQuestion {
@@ -40,6 +41,9 @@ function shuffleOptions(q: ChoiceQuestion): ChoiceQuestion {
 const finalize = (q: QuizQuestion, type: string): QuizQuestion =>
   type === "mcq" && !isEssay(q) ? shuffleOptions(q) : q;
 
+const isInt = (v: unknown, min: number, max: number): v is number =>
+  typeof v === "number" && Number.isInteger(v) && v >= min && v <= max;
+
 const badRequest = (error: string) => NextResponse.json<QuizErrorResponse>({ error }, { status: 400 });
 
 export async function POST(req: Request) {
@@ -51,29 +55,26 @@ export async function POST(req: Request) {
       return badRequest("Invalid JSON body");
     }
     if (typeof body !== "object" || body === null) return badRequest("Invalid JSON body");
-    const { topic: rawTopic, type, questionIndex, totalQuestions, previousQuestions = [] } = body as Record<
-      string,
-      unknown
-    >;
+    const { topic: rawTopic, type, count, startIndex, previousQuestions = [] } = body as Record<string, unknown>;
 
     const topic = typeof rawTopic === "string" ? rawTopic.trim() : "";
     if (!topic) return badRequest("topic is required");
     if (topic.length > MAX_TOPIC_CHARS) return badRequest(`topic must be at most ${MAX_TOPIC_CHARS} characters`);
     if (!isQuizType(type)) return badRequest(`type must be one of ${QUIZ_TYPES.join(", ")}`);
-    if (!isQuizCount(totalQuestions)) return badRequest(`totalQuestions must be one of ${QUIZ_COUNTS.join(", ")}`);
-    if (typeof questionIndex !== "number" || !Number.isInteger(questionIndex) || questionIndex < 0 || questionIndex >= totalQuestions) {
-      return badRequest(`questionIndex must be an integer from 0 to ${totalQuestions - 1}`);
+    if (!isInt(count, 1, MAX_BATCH_SIZE)) return badRequest(`count must be an integer from 1 to ${MAX_BATCH_SIZE}`);
+    if (!isInt(startIndex, 0, MAX_QUIZ_QUESTIONS - 1)) {
+      return badRequest(`startIndex must be an integer from 0 to ${MAX_QUIZ_QUESTIONS - 1}`);
     }
     if (
       !Array.isArray(previousQuestions) ||
-      previousQuestions.length > totalQuestions ||
+      previousQuestions.length > MAX_QUIZ_QUESTIONS ||
       previousQuestions.some((q) => typeof q !== "string")
     ) {
       return badRequest("previousQuestions must be an array of question texts");
     }
     const previous = (previousQuestions as string[]).map((q) => q.trim().slice(0, MAX_PREVIOUS_CHARS)).filter(Boolean);
 
-    const contexts = await retrieve(topic, chunksFor(totalQuestions));
+    const contexts = await retrieve(topic, chunksFor(startIndex, count));
 
     // Similarity >= 0.3 is loose: an unrelated topic can still pull chunks, and the model then reports it.
     const noMaterial = NextResponse.json<QuizErrorResponse>(
@@ -86,27 +87,25 @@ export async function POST(req: Request) {
     // Same rule as chat: no grounding, no LLM call.
     if (contexts.length === 0) return noMaterial;
 
-    const result = await generateQuizQuestion(topic, contexts, type, {
-      index: questionIndex,
-      total: totalQuestions,
-      previous,
-    });
+    const result = await generateQuizBatch(topic, contexts, type, { startIndex, count, previous });
     if (result.status === "empty") {
+      // Nothing at all on the first batch is a bad topic; later, it means the material ran out.
       if (previous.length === 0) return noMaterial;
-      return NextResponse.json<QuizErrorResponse>(
-        { error: "The matching documents have no material left for another distinct question.", code: "exhausted" },
-        { status: 422 }
-      );
+      return NextResponse.json<QuizBatchResponse>({ startIndex, questions: [], exhausted: true });
     }
     if (result.status === "invalid") {
-      console.error("DETAIL ERROR QUIZ: model returned an invalid question for topic:", topic);
+      console.error("DETAIL ERROR QUIZ: model returned invalid questions for topic:", topic);
       return NextResponse.json<QuizErrorResponse>(
-        { error: "The AI returned a question in an invalid format. Please try again." },
+        { error: "The AI returned questions in an invalid format. Please try again." },
         { status: 502 }
       );
     }
 
-    return NextResponse.json<QuizQuestionResponse>({ questionIndex, question: finalize(result.question, type) });
+    return NextResponse.json<QuizBatchResponse>({
+      startIndex,
+      questions: result.questions.map((q) => finalize(q, type)),
+      exhausted: false,
+    });
   } catch (error) {
     console.error("DETAIL ERROR QUIZ:", error);
     // Say so instead of leaking Groq's raw message (it includes the organization id).

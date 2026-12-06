@@ -26,28 +26,38 @@ export type QuizQuestion = ChoiceQuestion | EssayQuestion;
 
 export const isEssay = (q: QuizQuestion): q is EssayQuestion => "ideal_answer" in q;
 
-/** POST /api/quiz generates one question per request, so the UI can fetch them on demand. */
-export interface QuizQuestionRequest {
+/** Questions per POST /api/quiz call. The UI keeps a buffer and prefetches the next batch in the background. */
+export const BATCH_SIZE = 3;
+export const MAX_BATCH_SIZE = 5;
+/** The longest quiz; also caps startIndex and previousQuestions. */
+export const MAX_QUIZ_QUESTIONS = Math.max(...QUIZ_COUNTS);
+export const MAX_PREVIOUS_CHARS = 500;
+
+/** POST /api/quiz generates a batch of `count` questions, numbered from `startIndex` within the quiz. */
+export interface QuizBatchRequest {
   topic: string;
   type: QuizType;
-  questionIndex: number;
-  totalQuestions: QuizCount;
-  /** Texts of the questions already generated; the model needs them to avoid repeating itself. */
+  count: number;
+  startIndex: number;
+  /** Texts of the questions already generated; each request is stateless, so the model needs them to avoid repeats. */
   previousQuestions: string[];
 }
 
-export interface QuizQuestionResponse {
-  questionIndex: number;
-  question: QuizQuestion;
+/**
+ * `questions` may hold fewer than `count` (malformed or repeated ones are dropped).
+ * `exhausted` means the documents have nothing left for a new question: stop fetching.
+ */
+export interface QuizBatchResponse {
+  startIndex: number;
+  questions: QuizQuestion[];
+  exhausted: boolean;
 }
 
-/** 422 body: `exhausted` means earlier questions used up the material, `no_material` means the topic has none. */
+/** 422 `no_material`: the documents have nothing on this topic at all (first batch only). */
 export interface QuizErrorResponse {
   error: string;
-  code?: "no_material" | "exhausted";
+  code?: "no_material";
 }
-
-export const MAX_PREVIOUS_CHARS = 500;
 
 export const isQuizType = (v: unknown): v is QuizType => QUIZ_TYPES.includes(v as QuizType);
 export const isQuizCount = (v: unknown): v is QuizCount => QUIZ_COUNTS.includes(v as QuizCount);
@@ -140,32 +150,22 @@ function toEssay(raw: Record<string, unknown>): EssayQuestion | null {
 }
 
 /**
- * The model's "nothing left to ask" signal: {} (or a missing/empty "question"), returned when the context
- * does not cover the topic or every fact is already used by the previous questions.
+ * The items of {"questions": [...]}, or null when the JSON has no such list. A lone question object
+ * (the model occasionally drops the wrapper when asked for one question) counts as a list of one.
+ * An empty list is the model's "nothing (left) to ask" signal.
  */
-export function isEmptyQuestion(raw: unknown): boolean {
-  const obj = single(raw);
-  if (!obj) return false;
-  const q = obj.question;
-  return q === undefined || q === null || (typeof q === "string" && !q.trim());
+export function questionItems(raw: unknown): unknown[] | null {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  if (Array.isArray(obj.questions)) return obj.questions;
+  return typeof obj.question === "string" ? [obj] : null;
 }
 
 /** Validates one question object from the model; null when it is malformed. */
 export function parseQuestion(raw: unknown, type: QuizType): QuizQuestion | null {
-  const obj = single(raw);
-  if (!obj) return null;
-  return type === "essay" ? toEssay(obj) : toChoice(obj, type);
-}
-
-/** The question object. Out of habit the model sometimes still wraps it as {"questions": [{...}]}. */
-function single(raw: unknown): Record<string, unknown> | null {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return null;
   const obj = raw as Record<string, unknown>;
-  if (obj.question === undefined && Array.isArray(obj.questions)) {
-    const first: unknown = obj.questions[0];
-    return typeof first === "object" && first !== null ? (first as Record<string, unknown>) : {};
-  }
-  return obj;
+  return type === "essay" ? toEssay(obj) : toChoice(obj, type);
 }
 
 /** Case- and whitespace-insensitive key, used to reject a question that repeats an earlier one verbatim. */

@@ -51,25 +51,35 @@ Next.js 14 App Router app with a single page (`app/page.tsx`) holding four Radix
 - Answers are rendered with `react-markdown` + `remark-gfm` + `remark-math` (`singleDollarTextMath: false`) / `rehype-katex` inside Tailwind `prose`. Only `$$...$$` is math, so prices like `$5` stay text; the same config is used in `Quiz.tsx`. KaTeX CSS is imported at the top of `app/globals.css`. `normalizeMath()` (`lib/markdown.ts`) first turns gpt-oss's `\(...\)` into inline `$$...$$` and `\[...\]` into a display block.
 - `linkCitations()` rewrites `[n]` and gpt-oss's `【n】` / `【n†L…】` into `#cite-n` links, which are rendered as clickable pills that highlight the Sources sidebar. It skips code spans and `$$math$$` and replaces U+202F narrow spaces.
 
-**Quiz (`POST /api/quiz`).** One question per request, so a quiz is spread over several small calls instead of one burst against Groq's 8k tokens-per-minute limit.
-- Body is `{ topic, type, questionIndex, totalQuestions, previousQuestions }` (`QuizQuestionRequest` in `lib/quiz.ts`): topic max `MAX_TOPIC_CHARS` = 300, `type` one of `mcq` / `tf` / `essay`, `totalQuestions` one of 3/5/10, `questionIndex` from 0 to total - 1. `previousQuestions` holds the texts of the questions already asked: each request is stateless, so without them the model repeats itself.
-- It runs `retrieve(topic)` (5 chunks for 3 questions, 6 for 5, 8 for 10), then `generateQuizQuestion()` in `lib/llm.ts`: Groq in JSON mode with `questionPrompt()` plus the same `<retrieved_context>` fence as chat. The response is `{ questionIndex, question }`.
-- The model returns one object: `{ question, options, correct_answer_index, explanation }` for MCQ (4 options) and TF (2), `{ question, ideal_answer, explanation }` for essay. For TF the server picks at random whether the statement must be true or false; left alone, the model almost always writes a true one.
+**Quiz (`POST /api/quiz`).** Generates a batch of questions (the UI asks for `BATCH_SIZE` = 3) and prefetches the next batch while the user answers. A quiz is spread over several moderate calls instead of one burst against Groq's 8k tokens-per-minute limit, and Next is usually instant.
+- Body is `{ topic, type, count, startIndex, previousQuestions }` (`QuizBatchRequest` in `lib/quiz.ts`):
+  - `topic` max `MAX_TOPIC_CHARS` = 300; `type` one of `mcq` / `tf` / `essay`.
+  - `count` is the batch size, 1 to `MAX_BATCH_SIZE` = 5. The quiz length (3/5/10) lives only in the UI, which trims the last batch.
+  - `startIndex` is the first question's number in the quiz, 0 to 9.
+  - `previousQuestions` holds the texts of the questions already asked. Each request is stateless, so without them the model repeats itself.
+- It runs `retrieve(topic)` (5 chunks while `startIndex + count <= 3`, else 8), then `generateQuizBatch()` in `lib/llm.ts`: Groq in JSON mode with `batchPrompt()` plus the same `<retrieved_context>` fence as chat.
+- The response is `{ startIndex, questions, exhausted }` (`QuizBatchResponse`). `questions` can be shorter than `count`, because malformed and repeated ones are dropped.
+- The model returns `{"questions": [...]}`, since JSON mode needs a top-level object; a lone question object is accepted as a list of one. Items are `{ question, options, correct_answer_index, explanation }` for MCQ (4 options) and TF (2), and `{ question, ideal_answer, explanation }` for essay.
+- For TF the server picks a random truth value per statement; left alone, the model writes mostly true ones.
+- The prompt says that the same fact asked again (negated, flipped, or with a different number) counts as a repeat. Without that rule, small documents produced "has 470 islands" followed by "has 600 islands".
 - The prompt makes the model wrap math in `$$...$$`. Without the explicit wrong/right examples, gpt-oss writes bare `\sqrt{d_k}`, which KaTeX ignores.
-- `lib/quiz.ts` holds the types, `parseModelJson()` and `parseQuestion()`. It is shared with `components/Quiz.tsx`, so keep it free of server-only imports.
+- `lib/quiz.ts` holds the types, `parseModelJson()`, `questionItems()` and `parseQuestion()`. It is shared with `components/Quiz.tsx`, so keep it free of server-only imports.
   - LaTeX in JSON breaks in two ways: `\sqrt` is an invalid escape (JSON.parse throws), and `\frac` / `\theta` are valid escapes (form feed / tab) that corrupt silently. `parseModelJson()` doubles invalid escapes before parsing, and `restoreLatex()` turns the control characters back into commands.
   - True/false options are normalized to `["Benar", "Salah"]` or `["True", "False"]`, true first, with the index remapped.
-  - A question still wrapped as `{"questions": [...]}` is unwrapped.
 - Errors:
-  - The model returns `{}` when there is nothing (left) to ask. That becomes 422 `code: "no_material"` for the first question and `code: "exhausted"` once earlier questions used up the material. A question repeating an earlier one verbatim is retried, and counts as exhausted if it repeats again. The UI then ends the quiz early.
+  - The model returns `{"questions": []}` when there is nothing (left) to ask. With no previous questions that is 422 `code: "no_material"`. Later it is a 200 with `exhausted: true` and an empty list, and the UI stops fetching.
+  - A batch with fewer than `count` questions is not treated as exhausted; the next request decides. A batch that only repeats earlier questions is retried, and counts as exhausted if it repeats again.
   - On Groq's `json_validate_failed`, `error.failed_generation` is repaired and parsed. If nothing usable comes back it is retried once, then returns 502.
   - A Groq 429 returns 429 with a short message instead of Groq's raw text.
 - The route shuffles MCQ options so the answer is not always the first one. TF keeps its order.
 
 **Quiz UI (`components/Quiz.tsx`).**
-- "Generate quiz" fetches only question 1. "Next Question" fetches the next one, showing "Generating next question…" on the button, and is enabled once the current question is answered (or, for essays, the ideal answer revealed).
-- On the last question the button becomes "See Results", which shows the score and a per-question review. "Coba Lagi" restarts with the questions already loaded, without new API calls.
-- The topic, type and count are frozen in `session` when a quiz starts. Slides use framer-motion `AnimatePresence mode="wait"`.
+- "Generate quiz" waits for the first batch only. Questions live in `questionQueue`.
+- A prefetch `useEffect` fetches the next batch in the background whenever fewer than `PREFETCH_BELOW` = 2 questions are buffered after the current one. A small corner pill shows "Fetching next batch…" and never blocks the question.
+- Next is instant when the next question is buffered. If the user outruns the prefetch, the button shows "Generating next question…" until the batch arrives. It is enabled once the current question is answered (or, for essays, the ideal answer revealed).
+- A failed background fetch is retried automatically `MAX_AUTO_RETRIES` = 2 times (10 s × attempt after a 429, 3 s × attempt otherwise), with an amber pill. After that, a red pill and the Next button offer a manual Retry. Buffered questions stay answerable throughout.
+- On the last question (or the last one buffered when `exhausted`) the button becomes "See Results", which shows the score and a per-question review. "Coba Lagi" restarts with the questions already loaded, without new API calls.
+- The topic, type and count are frozen in `session` when a quiz starts. `generationRef` drops late responses from a previous quiz. Slides use framer-motion `AnimatePresence mode="wait"`.
 
 **Eval (`POST /api/eval`).** Runs every question in `scripts/eval-dataset.json` through retrieve and answer, then asks the Groq judge (JSON mode, temperature 0) for faithfulness and relevance scores between 0 and 1.
 
