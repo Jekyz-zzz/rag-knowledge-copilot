@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import OpenAI from "openai";
 import { retrieve, type RetrievedChunk } from "@/lib/retriever";
 import { answerStream } from "@/lib/llm";
 import { sanitizeHistory } from "@/lib/history";
@@ -7,6 +8,15 @@ import { SOURCES_DELIMITER, type Source } from "@/lib/sources";
 
 export const runtime = "nodejs";
 export const maxDuration = 30;
+
+// "Retry-After: 297" -> "in about 5 minutes"; Groq sends it with 429s (per-minute and per-day limits).
+function retryHint(error: InstanceType<typeof OpenAI.APIError>): string {
+  const seconds = Number(error.headers?.["retry-after"]);
+  if (!Number.isFinite(seconds) || seconds <= 0) return "in a moment";
+  if (seconds < 60) return `in about ${Math.ceil(seconds)} seconds`;
+  const minutes = Math.ceil(seconds / 60);
+  return `in about ${minutes} minute${minutes === 1 ? "" : "s"}`;
+}
 
 function getQuestion(value: unknown): string | null {
   if (typeof value !== "object" || value === null) return null;
@@ -38,6 +48,25 @@ export async function POST(req: Request) {
     const previousQuestion = history.findLast((m) => m.role === "user")?.content;
     const retrievalQuery = previousQuestion ? `${previousQuestion}\n${question}` : question;
     const contexts: RetrievedChunk[] = await retrieve(retrievalQuery);
+
+    // Start the answer before the 200 goes out: waiting for the first token means a Groq failure at
+    // the start (429 rate limit, auth, outage) becomes a JSON error below. Thrown later, from inside
+    // the stream, it could only abort the connection, which the browser reports as "Failed to fetch".
+    // Skipped when the client already left during retrieval, so Groq is never called for nobody.
+    const tokens = answerStream(question, contexts, history);
+    const first = req.signal.aborted ? null : await tokens.next();
+    // The answer as one stream again: the primed first token, then the rest. `finally` closes the
+    // Groq stream even when the loop below stops before reaching `yield*`.
+    async function* answer(): AsyncGenerator<string> {
+      try {
+        if (first && !first.done) {
+          yield first.value;
+          yield* tokens;
+        }
+      } finally {
+        await tokens.return(undefined);
+      }
+    }
 
     const encoder = new TextEncoder();
     // Set by cancel() below when the client goes away (Stop button, closed tab, lost connection).
@@ -75,17 +104,16 @@ export async function POST(req: Request) {
         // Only what actually reached the client is recorded.
         let fullAnswer = "";
         try {
-          // answerStream is lazy: if the client already left during retrieval, Groq is never called.
           if (!isAborted()) {
-            for await (const delta of answerStream(question, contexts, history)) {
+            for await (const delta of answer()) {
               // Leaving the loop closes the Groq stream, so generation stops upstream too.
               if (!push(delta)) break;
               fullAnswer += delta;
             }
           }
         } catch (err) {
-          // A real upstream failure (Groq, network). Errors here happen after the 200 response
-          // has started, so the outer catch cannot see them: log them here.
+          // A real upstream failure mid-answer (Groq, network). The 200 response has already started,
+          // so the outer catch cannot see it: log it here. The client keeps the partial answer.
           if (!isAborted()) {
             console.error("DETAIL ERROR CHAT (stream):", err);
             controller.error(err);
@@ -94,6 +122,8 @@ export async function POST(req: Request) {
         }
 
         if (isAborted()) {
+          // If the client left before the loop ran, the primed Groq stream is still open: close it.
+          await tokens.return(undefined);
           // Stopped by the user: still log the question and the partial answer for analytics.
           await logQuery(`[ABORTED] ${fullAnswer}`.trimEnd());
           return;
@@ -123,6 +153,19 @@ export async function POST(req: Request) {
     });
   } catch (error) {
     console.error("DETAIL ERROR CHAT:", error);
+    // Short messages instead of the providers' raw text (Groq's includes the organization id).
+    if (error instanceof OpenAI.APIError && error.status === 429) {
+      return NextResponse.json(
+        { error: `The AI provider is rate-limited right now. Please try again ${retryHint(error)}.` },
+        { status: 429 }
+      );
+    }
+    if (error instanceof OpenAI.APIError) {
+      return NextResponse.json(
+        { error: "The AI provider returned an error. Please try again in a moment." },
+        { status: 502 }
+      );
+    }
     return NextResponse.json(
       { error: error instanceof Error ? error.message : "Unknown error" },
       { status: 500 }

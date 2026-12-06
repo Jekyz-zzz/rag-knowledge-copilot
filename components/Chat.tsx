@@ -44,6 +44,25 @@ interface Turn {
 
 const ease = [0.22, 1, 0.36, 1] as const;
 
+const NETWORK_ERROR = "Network error: The AI provider might be busy. Please try again.";
+
+// Message for a failed request. fetch() and reader.read() throw a TypeError ("Failed to fetch",
+// "network error") when the connection fails or the server drops it mid-answer; that says nothing
+// useful to the user. Errors built from the server's JSON already carry a readable message.
+function failureMessage(err: unknown): string {
+  if (err instanceof TypeError || !(err instanceof Error) || !err.message) return NETWORK_ERROR;
+  return err.message;
+}
+
+// Message for a non-2xx response. The route returns { error } JSON with a short message
+// (429 rate limit, 502 provider error); anything else, e.g. an HTML 500 page, gets a generic one.
+async function responseError(res: Response): Promise<Error> {
+  const data = (await res.json().catch(() => ({}))) as { error?: unknown };
+  if (typeof data.error === "string" && data.error) return new Error(data.error);
+  if (res.status === 429) return new Error("The AI provider is rate-limited right now. Please try again in a moment.");
+  return new Error(res.status >= 500 ? NETWORK_ERROR : `Request failed (${res.status})`);
+}
+
 export default function Chat() {
   const [turns, setTurns] = useState<Turn[]>([]);
   const [activeId, setActiveId] = useState<number | null>(null);
@@ -102,6 +121,7 @@ export default function Chat() {
     setInput("");
     requestAnimationFrame(resizeInput);
 
+    // A fresh controller per question: an earlier Stop never leaves this request pre-aborted.
     const controller = new AbortController();
     abortRef.current = controller;
 
@@ -112,10 +132,8 @@ export default function Chat() {
         body: JSON.stringify({ question, history }),
         signal: controller.signal,
       });
-      if (!res.ok || !res.body) {
-        const data = (await res.json().catch(() => ({}))) as { error?: string };
-        throw new Error(data.error ?? `Request failed (${res.status})`);
-      }
+      if (!res.ok) throw await responseError(res);
+      if (!res.body) throw new Error(NETWORK_ERROR);
 
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
@@ -128,11 +146,13 @@ export default function Chat() {
       const tail = decoder.decode();
       update((t) => ({ raw: t.raw + tail, status: "done" }));
     } catch (err) {
+      // Only this request's own signal counts: an AbortError can only come from this controller.
       if (controller.signal.aborted) {
         // Stopped by the user: keep whatever streamed in so far, no error banner.
         update(() => ({ status: "stopped" }));
       } else {
-        update(() => ({ status: "error", error: err instanceof Error ? err.message : "Something went wrong" }));
+        // The partial answer (if the connection dropped mid-stream) stays in `raw` and is shown above the error.
+        update(() => ({ status: "error", error: failureMessage(err) }));
       }
     } finally {
       if (abortRef.current === controller) abortRef.current = null;
@@ -220,6 +240,7 @@ export default function Chat() {
                         index={i}
                         active={turn.id === activeId}
                         onSelect={() => setActiveId(turn.id)}
+                        onRetry={isStreaming ? undefined : () => void ask(turn.question)}
                         onCite={(n) => focusSource(turn.id, n)}
                         onHoverCite={(n) => turn.id === activeId && setHighlight(n)}
                       />
@@ -358,6 +379,7 @@ function TurnView({
   index,
   active,
   onSelect,
+  onRetry,
   onCite,
   onHoverCite,
 }: {
@@ -365,10 +387,12 @@ function TurnView({
   index: number;
   active: boolean;
   onSelect: () => void;
+  onRetry?: () => void;
   onCite: (n: number) => void;
   onHoverCite: (n: number | null) => void;
 }) {
   const { answer, sources } = parseChatStream(turn.raw);
+  const failed = turn.status === "error";
   const streaming = turn.status === "streaming";
   const stopped = turn.status === "stopped";
   const hasSources = sources !== null && sources.length > 0;
@@ -391,7 +415,7 @@ function TurnView({
         className="mt-6"
       >
         <p className={cn(CAPTION, "mb-3")}>Answer</p>
-        {turn.status === "error" ? (
+        {failed && !answer ? (
           <ErrorLine>{turn.error}</ErrorLine>
         ) : answer ? (
           <motion.div
@@ -427,8 +451,16 @@ function TurnView({
           </p>
         )}
 
+        {/* A connection that dropped mid-answer: the partial answer above, the error below it. */}
+        {failed && answer && <ErrorLine className="mt-4">{turn.error}</ErrorLine>}
+        {failed && onRetry && (
+          <TextAction onClick={onRetry} className="mt-4">
+            <RotateCcw /> Try again
+          </TextAction>
+        )}
+
         {/* Action row: appears once the answer has stopped changing. */}
-        {!streaming && turn.status !== "error" && (answer || hasSources) && (
+        {!streaming && !failed && (answer || hasSources) && (
           <motion.div
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
