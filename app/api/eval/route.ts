@@ -1,7 +1,9 @@
 import { NextResponse } from "next/server";
 import dataset from "@/scripts/eval-dataset.json";
 import { retrieve } from "@/lib/retriever";
-import { answerStream, CHAT_MODEL, formatContexts, getGroq } from "@/lib/llm";
+import OpenAI from "openai";
+import { answerStream, formatContexts, isCapacityError, withFallback } from "@/lib/llm";
+import { CAPACITY_MESSAGE } from "@/lib/errors";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -32,18 +34,21 @@ function isQuestionItem(item: unknown): item is { question: string } {
 }
 
 async function judge(question: string, contexts: { content: string }[], answer: string) {
-  const res = await getGroq().chat.completions.create({
-    model: CHAT_MODEL,
-    temperature: 0,
-    response_format: { type: "json_object" },
-    messages: [
-      { role: "system", content: JUDGE_PROMPT },
-      {
-        role: "user",
-        content: `QUESTION:\n${question}\n\nCONTEXTS:\n${formatContexts(contexts) || "(none)"}\n\nANSWER:\n${answer}`,
-      },
-    ],
-  });
+  // Same fallback as chat: with Groq rate-limited, Gemini judges (scores can differ between judges).
+  const res = await withFallback("eval judge", ({ client, model }) =>
+    client.chat.completions.create({
+      model,
+      temperature: 0,
+      response_format: { type: "json_object" },
+      messages: [
+        { role: "system", content: JUDGE_PROMPT },
+        {
+          role: "user",
+          content: `QUESTION:\n${question}\n\nCONTEXTS:\n${formatContexts(contexts) || "(none)"}\n\nANSWER:\n${answer}`,
+        },
+      ],
+    })
+  );
 
   let parsed: unknown;
   try {
@@ -82,6 +87,15 @@ export async function POST() {
     });
   } catch (error) {
     console.error("DETAIL ERROR EVAL:", error);
+    if (isCapacityError(error)) {
+      return NextResponse.json({ error: CAPACITY_MESSAGE }, { status: 429 });
+    }
+    if (error instanceof OpenAI.APIError) {
+      return NextResponse.json(
+        { error: "The AI provider returned an error. Please try again in a moment." },
+        { status: 502 }
+      );
+    }
     return NextResponse.json(
       { error: error instanceof Error ? error.message : "Unknown error" },
       { status: 500 }

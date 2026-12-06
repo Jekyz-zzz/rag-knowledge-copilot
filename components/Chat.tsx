@@ -24,6 +24,7 @@ import { cn } from "@/lib/utils";
 import { parseChatStream, type Source } from "@/lib/sources";
 import { normalizeMath } from "@/lib/markdown";
 import { MAX_HISTORY_MESSAGES, type ChatMessage } from "@/lib/history";
+import { CAPACITY_MESSAGE } from "@/lib/errors";
 
 // Shown on the empty state; a click sends the question as is.
 const SUGGESTED_PROMPTS = [
@@ -44,23 +45,21 @@ interface Turn {
 
 const ease = [0.22, 1, 0.36, 1] as const;
 
-const NETWORK_ERROR = "Network error: The AI provider might be busy. Please try again.";
-
 // Message for a failed request. fetch() and reader.read() throw a TypeError ("Failed to fetch",
 // "network error") when the connection fails or the server drops it mid-answer; that says nothing
 // useful to the user. Errors built from the server's JSON already carry a readable message.
 function failureMessage(err: unknown): string {
-  if (err instanceof TypeError || !(err instanceof Error) || !err.message) return NETWORK_ERROR;
+  if (err instanceof TypeError || !(err instanceof Error) || !err.message) return CAPACITY_MESSAGE;
   return err.message;
 }
 
 // Message for a non-2xx response. The route returns { error } JSON with a short message
-// (429 rate limit, 502 provider error); anything else, e.g. an HTML 500 page, gets a generic one.
+// (429 when Groq and the Gemini fallback are both busy, 502 provider error); anything else,
+// e.g. an HTML 500 page, gets the capacity message.
 async function responseError(res: Response): Promise<Error> {
   const data = (await res.json().catch(() => ({}))) as { error?: unknown };
   if (typeof data.error === "string" && data.error) return new Error(data.error);
-  if (res.status === 429) return new Error("The AI provider is rate-limited right now. Please try again in a moment.");
-  return new Error(res.status >= 500 ? NETWORK_ERROR : `Request failed (${res.status})`);
+  return new Error(res.status === 429 || res.status >= 500 ? CAPACITY_MESSAGE : `Request failed (${res.status})`);
 }
 
 export default function Chat() {
@@ -133,7 +132,7 @@ export default function Chat() {
         signal: controller.signal,
       });
       if (!res.ok) throw await responseError(res);
-      if (!res.body) throw new Error(NETWORK_ERROR);
+      if (!res.body) throw new Error(CAPACITY_MESSAGE);
 
       const reader = res.body.getReader();
       const decoder = new TextDecoder();

@@ -12,6 +12,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Eyebrow, Kicker, OutlineAction, TitleMark } from "@/components/editorial";
 import { cn } from "@/lib/utils";
 import { normalizeMath } from "@/lib/markdown";
+import { CAPACITY_MESSAGE } from "@/lib/errors";
 import {
   BATCH_SIZE,
   MAX_TOPIC_CHARS,
@@ -554,22 +555,32 @@ async function requestBatch(
     startIndex,
     previousQuestions: previous,
   };
-  const res = await fetch("/api/quiz", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-    signal,
-  });
+  let res: Response;
+  try {
+    res = await fetch("/api/quiz", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      signal,
+    });
+  } catch (err) {
+    // An abort is handled by the caller; anything else ("Failed to fetch") means no answer at all.
+    if (signal.aborted) throw err;
+    throw new BatchError(CAPACITY_MESSAGE, 0);
+  }
   const json = (await res.json().catch(() => null)) as
     | (Partial<QuizBatchResponse> & Partial<QuizErrorResponse>)
     | null;
   if (!res.ok || !json || !Array.isArray(json.questions)) {
-    throw new BatchError(json?.error ?? `Request failed (${res.status})`, res.status);
+    // The route's own message when it sent one; providers busy (429) or a server/proxy failure
+    // (5xx, e.g. an HTML error page) get the capacity message.
+    const fallback = res.status === 429 || res.status >= 500 ? CAPACITY_MESSAGE : `Request failed (${res.status})`;
+    throw new BatchError(json?.error ?? fallback, res.status);
   }
   return { startIndex, questions: json.questions, exhausted: json.exhausted === true };
 }
 
-// Groq's limit is per minute: back off longer on 429 than on a network blip.
+// Rate limits clear in about a minute: back off longer on 429 than on a network blip.
 const retryDelay = (err: unknown, attempt: number) =>
   (err instanceof BatchError && err.status === 429 ? 10_000 : 3_000) * attempt;
 

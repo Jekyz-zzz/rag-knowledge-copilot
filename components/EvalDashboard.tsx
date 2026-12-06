@@ -5,6 +5,7 @@ import { motion } from "framer-motion";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { CAPTION, ErrorLine, OutlineAction, PageHeader, SectionHeading } from "@/components/editorial";
 import { cn } from "@/lib/utils";
+import { CAPACITY_MESSAGE } from "@/lib/errors";
 
 interface EvalResult {
   question: string;
@@ -42,11 +43,15 @@ export default function EvalDashboard() {
 
     try {
       const res = await fetch("/api/eval", { method: "POST" });
-      const json = (await res.json()) as EvalResponse & { error?: string };
-      if (!res.ok) throw new Error(json.error ?? `Request failed (${res.status})`);
+      const json = (await res.json().catch(() => null)) as (EvalResponse & { error?: string }) | null;
+      if (!res.ok || !json) {
+        const fallback = res.status === 429 || res.status >= 500 ? CAPACITY_MESSAGE : `Request failed (${res.status})`;
+        throw new Error(json?.error ?? fallback);
+      }
       setData(json);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Something went wrong");
+      // fetch() throws a TypeError ("Failed to fetch") when the server is down or drops the connection.
+      setError(err instanceof TypeError || !(err instanceof Error) ? CAPACITY_MESSAGE : err.message);
     } finally {
       setLoading(false);
     }

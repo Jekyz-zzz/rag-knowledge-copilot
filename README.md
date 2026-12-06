@@ -5,7 +5,7 @@ A retrieval-augmented generation (RAG) app that answers questions **only** from 
 ## Key Features
 
 - **Multi-format ingest (Text, PDF, URL)**: paste text, upload a PDF (text is extracted with `pdf-parse`), or enter a web page URL (fetched and cleaned with `cheerio`: scripts, styles and navigation are removed, and only the main content is kept). All three go through the same chunk → embed → store pipeline. Broken input gets a clear error instead of a crash, for example a 404 page or a corrupt, scanned or password-protected PDF. URL fetching rejects localhost and private-network addresses (SSRF protection) and has timeouts and size limits. If the direct fetch is blocked, fails, or returns under 100 characters (e.g. a JavaScript-only page), the app retries through **Jina Reader** (`r.jina.ai`), which renders the page and returns clean Markdown. Cloudflare challenges, CAPTCHA pages and access-denied pages are detected and rejected with a clear error, so they never end up in the knowledge base.
-- **Streaming chat**: answers arrive token by token from Groq via a `ReadableStream`, so the first words show up quickly. They render as Markdown (bold, lists, tables, code) with `react-markdown`, and LaTeX math (`$$...$$`) with KaTeX. Single dollar signs stay text, so prices like "$5" are not mistaken for math.
+- **Streaming chat**: answers arrive token by token from Groq via a `ReadableStream`, so the first words show up quickly. When Groq is rate-limited or down, the same request is answered by Google Gemini (`gemini-3.5-flash-lite`) instead, and if both are busy the UI says so in plain words instead of showing a network error. They render as Markdown (bold, lists, tables, code) with `react-markdown`, and LaTeX math (`$$...$$`) with KaTeX. Single dollar signs stay text, so prices like "$5" are not mistaken for math.
 - **Multi-turn conversation**: the last 5 question/answer pairs are sent with each request and placed before the latest question in the LLM `messages`, so follow-ups like *"what about his education?"* work. Retrieval for a follow-up also uses the previous question. Old citation numbers are stripped from the history, and the grounding rule still applies: history only helps the model work out what the question refers to, and every fact must come from the newly retrieved context. **New chat** starts over.
 - **Inline citations + Sources panel**: retrieved chunks are numbered `[1]…[k]` in the prompt, and the model cites them inline. After the answer finishes streaming, the same chunks appear in a Sources panel with their similarity scores, so every statement can be traced back to its source text.
 - **Anti-hallucination refusal**: a strict grounding prompt (temperature 0.2) answers only from the retrieved context. If the answer isn't there, the app returns exactly *"I don't have enough information in the provided documents."* When no chunk clears the similarity threshold, it returns that refusal without calling the LLM at all.
@@ -64,7 +64,7 @@ The **Eval** tab (`POST /api/eval`) reuses steps 5–6 for each question in `scr
 | Vector database | Supabase Postgres + `pgvector` (ivfflat index, cosine distance) |
 | Embeddings | Google Gemini `gemini-embedding-001`, 768 dimensions |
 | Document parsing | `pdf-parse` (PDF text), `cheerio` (web pages), Jina Reader as a fallback for blocked or JavaScript-rendered pages |
-| LLM & judge | Groq `openai/gpt-oss-120b` (JSON mode for the judge) |
+| LLM & judge | Groq `openai/gpt-oss-120b` (JSON mode for the judge), with automatic fallback to Gemini `gemini-3.5-flash-lite` on rate limits and outages |
 | SDK | `openai` npm package, pointed at the Groq and Gemini OpenAI-compatible endpoints (no vendor-specific SDKs) |
 | Deployment target | Vercel |
 
@@ -163,7 +163,7 @@ lib/
   embedder.ts              Gemini embeddings (OpenAI-compatible endpoint)
   extract.ts               PDF (pdf-parse) + web page (cheerio / Jina Reader) extraction, SSRF guard, block-page detection
   retriever.ts             Question embedding + match_chunks RPC
-  llm.ts                   Groq client, grounding prompt (<retrieved_context> fencing), streaming generator, quiz generation
+  llm.ts                   Groq client + Gemini fallback (withFallback), grounding prompt (<retrieved_context> fencing), streaming generator, quiz generation
   quiz.ts                  Quiz types, LaTeX-safe JSON parsing + validation (shared by route and UI)
   markdown.ts              Converts \( \) / \[ \] math delimiters to inline $$ / display $$ blocks for KaTeX
   history.ts               Chat history type + validation (last 10 messages, citations stripped)

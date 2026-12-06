@@ -5,7 +5,8 @@ const EMBEDDING_MODEL = "gemini-embedding-001";
 export const EMBEDDING_DIM = 768;
 
 let client: OpenAI | null = null;
-function getClient(): OpenAI {
+// Also used by lib/llm.ts for the chat/quiz fallback model.
+export function getGemini(): OpenAI {
   if (!client) {
     client = new OpenAI({
       apiKey: process.env.GEMINI_API_KEY,
@@ -16,7 +17,7 @@ function getClient(): OpenAI {
 }
 
 export async function embed(text: string): Promise<number[]> {
-  const res = await getClient().embeddings.create({
+  const res = await getGemini().embeddings.create({
     model: EMBEDDING_MODEL,
     input: text,
     dimensions: EMBEDDING_DIM,

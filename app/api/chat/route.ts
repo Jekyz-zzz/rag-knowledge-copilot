@@ -1,22 +1,14 @@
 import { NextResponse } from "next/server";
 import OpenAI from "openai";
 import { retrieve, type RetrievedChunk } from "@/lib/retriever";
-import { answerStream } from "@/lib/llm";
+import { answerStream, isCapacityError } from "@/lib/llm";
+import { CAPACITY_MESSAGE } from "@/lib/errors";
 import { sanitizeHistory } from "@/lib/history";
 import { supabaseServer } from "@/lib/supabase";
 import { SOURCES_DELIMITER, type Source } from "@/lib/sources";
 
 export const runtime = "nodejs";
 export const maxDuration = 30;
-
-// "Retry-After: 297" -> "in about 5 minutes"; Groq sends it with 429s (per-minute and per-day limits).
-function retryHint(error: InstanceType<typeof OpenAI.APIError>): string {
-  const seconds = Number(error.headers?.["retry-after"]);
-  if (!Number.isFinite(seconds) || seconds <= 0) return "in a moment";
-  if (seconds < 60) return `in about ${Math.ceil(seconds)} seconds`;
-  const minutes = Math.ceil(seconds / 60);
-  return `in about ${minutes} minute${minutes === 1 ? "" : "s"}`;
-}
 
 function getQuestion(value: unknown): string | null {
   if (typeof value !== "object" || value === null) return null;
@@ -154,11 +146,9 @@ export async function POST(req: Request) {
   } catch (error) {
     console.error("DETAIL ERROR CHAT:", error);
     // Short messages instead of the providers' raw text (Groq's includes the organization id).
-    if (error instanceof OpenAI.APIError && error.status === 429) {
-      return NextResponse.json(
-        { error: `The AI provider is rate-limited right now. Please try again ${retryHint(error)}.` },
-        { status: 429 }
-      );
+    // Reaching here with a capacity error means Groq and the Gemini fallback both failed.
+    if (isCapacityError(error)) {
+      return NextResponse.json({ error: CAPACITY_MESSAGE }, { status: 429 });
     }
     if (error instanceof OpenAI.APIError) {
       return NextResponse.json(

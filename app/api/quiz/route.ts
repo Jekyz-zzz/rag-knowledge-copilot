@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 import OpenAI from "openai";
 import { retrieve } from "@/lib/retriever";
-import { generateQuizBatch } from "@/lib/llm";
+import { generateQuizBatch, isCapacityError } from "@/lib/llm";
+import { CAPACITY_MESSAGE } from "@/lib/errors";
 import {
   MAX_BATCH_SIZE,
   MAX_PREVIOUS_CHARS,
@@ -108,11 +109,15 @@ export async function POST(req: Request) {
     });
   } catch (error) {
     console.error("DETAIL ERROR QUIZ:", error);
-    // Say so instead of leaking Groq's raw message (it includes the organization id).
-    if (error instanceof OpenAI.APIError && error.status === 429) {
+    // Say so instead of leaking the provider's raw message (Groq's includes the organization id).
+    // A capacity error here means Groq and the Gemini fallback both failed.
+    if (isCapacityError(error)) {
+      return NextResponse.json<QuizErrorResponse>({ error: CAPACITY_MESSAGE }, { status: 429 });
+    }
+    if (error instanceof OpenAI.APIError) {
       return NextResponse.json<QuizErrorResponse>(
-        { error: "The AI is rate-limited right now. Wait a few seconds and try again." },
-        { status: 429 }
+        { error: "The AI provider returned an error. Please try again in a moment." },
+        { status: 502 }
       );
     }
     return NextResponse.json<QuizErrorResponse>(

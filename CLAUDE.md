@@ -20,6 +20,9 @@ Next.js 14 App Router app with a single page (`app/page.tsx`) holding four Radix
 
 **Providers.** Both LLM providers are called through the `openai` npm SDK with a custom `baseURL`; do not add vendor SDKs.
 - Groq `openai/gpt-oss-120b` answers chat questions, generates quizzes and acts as the eval judge (`lib/llm.ts`).
+- Fallback: every one of those calls goes through `withFallback()` in `lib/llm.ts`. When Groq fails with anything but a 400 (429, 413, 5xx, auth, network), the same call is retried once on Gemini `gemini-3.5-flash-lite` (`FALLBACK_MODEL`), through the Gemini client of `lib/embedder.ts` (`getGemini()`). It logs `Groq rate limit hit. Switching to Gemini fallback...` with `console.warn`. After a 429, Groq is skipped until its `Retry-After` has passed (module state, per server instance). A 400 is not retried, so the quiz still repairs Groq's `json_validate_failed`.
+  - Older Gemini chat models (`gemini-1.5/2.0/2.5-flash`) return 404 "no longer available to new users" for this key, and `reasoning_effort: "none"` is a 400 on 3.5-flash-lite. Check `GET /v1beta/openai/models` before changing the model.
+  - Gemini answers differ in style: citations can come as `[1, 2]` (only `[n]` becomes a pill) and math in single `$...$` (shown as text). Eval scores can shift when Gemini is the judge.
 - Gemini `gemini-embedding-001` produces embeddings (`lib/embedder.ts`). It is requested with `dimensions: 768`, and a longer vector is sliced to 768.
 
 `EMBEDDING_DIM = 768` must match `vector(768)` in `supabase/schema.sql`, including the `match_chunks` signature.
@@ -44,7 +47,7 @@ Next.js 14 App Router app with a single page (`app/page.tsx`) holding four Radix
 - `lib/sources.ts` `parseChatStream()` parses this on the client and hides a partially arrived delimiter while streaming.
 - When the stream finishes (or is aborted), the route inserts a row into `queries`. Aborted requests are still logged, with an `[ABORTED] ` prefix on `answer` and only the partial answer the client received.
 - Client disconnect is detected via `ReadableStream.cancel()` and `req.signal`. Leaving the `for await` loop closes the upstream Groq stream.
-- The route awaits the first token (`tokens.next()`) before returning the `Response`. An error thrown inside the stream after the 200 can only cut the connection, which the browser reports as a bare "Failed to fetch". Priming turns a Groq failure at the start into JSON instead: 429 (`OpenAI.APIError`, message with the `Retry-After` hint, e.g. when the 200k tokens-per-day limit is used up) or 502 for other provider errors. Only a failure mid-answer still drops the connection.
+- The route awaits the first token (`tokens.next()`) before returning the `Response`. An error thrown inside the stream after the 200 can only cut the connection, which the browser reports as a bare "Failed to fetch". Priming turns a failure at the start into JSON instead. Groq's 429 (e.g. its 200k tokens-per-day limit) is already handled by the Gemini fallback; if Gemini fails too, `isCapacityError()` (429, 5xx, connection) answers 429 with `CAPACITY_MESSAGE` (`lib/errors.ts`), other provider errors 502. Only a failure mid-answer still drops the connection.
 
 **Design system (all four tabs).** One editorial / Swiss look, so switching tabs feels like one app. These are deliberate rules; keep them:
 - Shared pieces live in `components/editorial.tsx`: `CAPTION` (mono uppercase label), `Eyebrow`, `Kicker` ("Section — Detail"), `TitleMark` (the amber square that ends a title), `PageHeader`, `SectionHeading`, `OutlineAction` (the primary action: outlined, solid white on hover, arrow nudges right; also shows a spinner while busy), `TextAction` (mono text button) and `ErrorLine`. Reuse them instead of restyling per tab.
@@ -59,7 +62,7 @@ Next.js 14 App Router app with a single page (`app/page.tsx`) holding four Radix
 - Layout: on `lg` a grid where the `PageHeader` spans both columns and the Sources column (340/380px) sits beside the conversation, split by one `border-l`. Below `lg`, header + conversation fill exactly one screen (`h-[calc(100dvh-3.5rem)]`, via a wrapper that is `lg:contents`) and Sources follow underneath. The input is a strip under one hairline that brightens on focus, not a floating box.
 - Each turn's status is one of `streaming`, `done`, `stopped` or `error`. `isStreaming` is derived from the turns, not stored separately.
 - An `AbortController` in a ref backs the Stop button. Every question creates a new one, and the catch checks that request's own `signal.aborted`, so a Stop never carries over to the next question. The component aborts the in-flight stream on unmount (Radix Tabs unmount inactive tabs).
-- Errors: a `TypeError` from `fetch()` / `reader.read()` (server down, connection dropped) shows `NETWORK_ERROR` ("Network error: The AI provider might be busy. Please try again."). A non-2xx shows the route's `{ error }` message. A partial answer is kept above the error, and failed turns get a "Try again" button that re-asks the question.
+- Errors: a `TypeError` from `fetch()` / `reader.read()` (server down, connection dropped) shows `CAPACITY_MESSAGE` ("Our AI providers are currently at maximum capacity. Please wait a minute and try again."). A non-2xx shows the route's `{ error }` message, or `CAPACITY_MESSAGE` for a 429/5xx without one. Quiz and Eval use the same mapping. A partial answer is kept above the error, and failed turns get a "Try again" button that re-asks the question.
 - Answers are rendered with `react-markdown` + `remark-gfm` + `remark-math` (`singleDollarTextMath: false`) / `rehype-katex` inside Tailwind `prose`. Only `$$...$$` is math, so prices like `$5` stay text; the same config is used in `Quiz.tsx`. KaTeX CSS is imported at the top of `app/globals.css`. `normalizeMath()` (`lib/markdown.ts`) first turns gpt-oss's `\(...\)` into inline `$$...$$` and `\[...\]` into a display block.
 - `linkCitations()` rewrites `[n]` and gpt-oss's `【n】` / `【n†L…】` into `#cite-n` links, which are rendered as small square mono pills that highlight the matching source (a 2px white left rule, like a hovered quiz answer). It skips code spans and `$$math$$` and replaces U+202F narrow spaces.
 
@@ -82,7 +85,7 @@ Next.js 14 App Router app with a single page (`app/page.tsx`) holding four Radix
   - The model returns `{"questions": []}` when there is nothing (left) to ask. With no previous questions that is 422 `code: "no_material"`. Later it is a 200 with `exhausted: true` and an empty list, and the UI stops fetching.
   - A batch with fewer than `count` questions is not treated as exhausted; the next request decides. A batch that only repeats earlier questions is retried, and counts as exhausted if it repeats again.
   - On Groq's `json_validate_failed`, `error.failed_generation` is repaired and parsed. If nothing usable comes back it is retried once, then returns 502.
-  - A Groq 429 returns 429 with a short message instead of Groq's raw text.
+  - A Groq 429 falls back to Gemini. If both fail with a capacity error, the route returns 429 with `CAPACITY_MESSAGE`; other provider errors return 502. The providers' raw text (Groq's includes the organization id) never reaches the client.
 - The route shuffles MCQ options so the answer is not always the first one. TF keeps its order.
 
 **Quiz UI (`components/Quiz.tsx`).**
@@ -126,7 +129,7 @@ Next.js 14 App Router app with a single page (`app/page.tsx`) holding four Radix
 
 ## Project Specific Rules (DO NOT FORGET)
 
-1. **AI Providers:** This project strictly uses **Groq** (for Chat & LLM Judge) and **Google Gemini** (for Embeddings). NEVER suggest or use OpenAI APIs (no `OPENAI_API_KEY`, no `gpt-4o`).
+1. **AI Providers:** This project strictly uses **Groq** (for Chat, Quiz & LLM Judge), **Google Gemini** (for Embeddings) and Gemini `gemini-3.5-flash-lite` as the automatic fallback when Groq fails (`withFallback()` in `lib/llm.ts`). NEVER suggest or use OpenAI APIs (no `OPENAI_API_KEY`, no `gpt-4o`).
 2. **Database:** Supabase pgvector. The embedding dimension is **768** (`EMBEDDING_DIM` in `lib/embedder.ts`, `vector(768)` in `supabase/schema.sql`). Do not change it to 1536 or 3072.
 3. **Supabase Permissions:** If you encounter a `permission denied for table` error, remember that since late 2026, Supabase requires explicit `GRANT` commands for `service_role`. Do not just rely on RLS.
 4. **Ingestion Limits:** There is a strict 60,000 character limit per ingest to prevent Vercel Serverless Timeout and Gemini Rate Limits. Do not remove this guardrail.
