@@ -15,7 +15,7 @@ import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
-import { ArrowRight, ArrowUp, BookOpen, Check, Copy, LoaderCircle, RotateCcw, Square } from "lucide-react";
+import { ArrowRight, ArrowUp, BookOpen, Check, Copy, LoaderCircle, RotateCcw, Square, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { CAPTION, ErrorLine, PageHeader, TextAction } from "@/components/editorial";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -45,6 +45,54 @@ interface Turn {
 
 const ease = [0.22, 1, 0.36, 1] as const;
 
+// The thread survives tab switches (Radix unmounts inactive tabs) and reloads. Each turn's `raw`
+// holds both the answer and its sources trailer, so saving the turns saves the sources too.
+const STORAGE_KEY = "rag-chat-history";
+
+interface StoredChat {
+  turns: Turn[];
+  activeId: number | null;
+}
+
+const STATUSES: readonly Turn["status"][] = ["streaming", "done", "stopped", "error"];
+
+function isTurn(value: unknown): value is Turn {
+  if (typeof value !== "object" || value === null) return false;
+  const t = value as Record<string, unknown>;
+  return (
+    typeof t.id === "number" &&
+    typeof t.question === "string" &&
+    typeof t.raw === "string" &&
+    STATUSES.includes(t.status as Turn["status"]) &&
+    (t.error === undefined || typeof t.error === "string")
+  );
+}
+
+function loadChat(): StoredChat | null {
+  try {
+    const stored = window.localStorage.getItem(STORAGE_KEY);
+    if (!stored) return null;
+    const data = JSON.parse(stored) as { turns?: unknown; activeId?: unknown };
+    if (!Array.isArray(data.turns)) return null;
+    // Leaving the tab mid-answer aborts the stream after the last save, so the turn was saved as
+    // "streaming": restore it as stopped, with the partial answer it had.
+    const turns = data.turns.filter(isTurn).map((t) => (t.status === "streaming" ? { ...t, status: "stopped" as const } : t));
+    const activeId = typeof data.activeId === "number" && turns.some((t) => t.id === data.activeId) ? data.activeId : null;
+    return { turns, activeId };
+  } catch {
+    return null; // corrupt JSON or storage blocked (private mode): start empty
+  }
+}
+
+function saveChat(chat: StoredChat) {
+  try {
+    if (chat.turns.length === 0) window.localStorage.removeItem(STORAGE_KEY);
+    else window.localStorage.setItem(STORAGE_KEY, JSON.stringify(chat));
+  } catch {
+    // Quota exceeded or storage blocked: the thread still works, it just won't survive a reload.
+  }
+}
+
 // Message for a failed request. fetch() and reader.read() throw a TypeError ("Failed to fetch",
 // "network error") when the connection fails or the server drops it mid-answer; that says nothing
 // useful to the user. Errors built from the server's JSON already carry a readable message.
@@ -72,9 +120,27 @@ export default function Chat() {
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const prevTurnCount = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
+  // False until the saved thread has been read: the server render has no localStorage, and saving
+  // before the load would overwrite the stored thread with an empty one.
+  const [hydrated, setHydrated] = useState(false);
 
   // Leaving the Chat tab unmounts this component: stop any in-flight stream with it.
   useEffect(() => () => abortRef.current?.abort(), []);
+
+  useEffect(() => {
+    const saved = loadChat();
+    if (saved) {
+      setTurns(saved.turns);
+      setActiveId(saved.activeId);
+      nextId.current = saved.turns.reduce((max, t) => Math.max(max, t.id), 0) + 1;
+      prevTurnCount.current = saved.turns.length; // jump to the end without the smooth scroll
+    }
+    setHydrated(true);
+  }, []);
+
+  useEffect(() => {
+    if (hydrated) saveChat({ turns, activeId });
+  }, [hydrated, turns, activeId]);
 
   // Derived, not stored, so it can never disagree with the turns themselves.
   const isStreaming = turns.some((t) => t.status === "streaming");
@@ -162,9 +228,10 @@ export default function Chat() {
     abortRef.current?.abort();
   }
 
-  // Clears the thread, which also clears the history sent with the next question.
-  function newChat() {
+  // Clears the thread (and its saved copy), which also clears the history sent with the next question.
+  function clearHistory() {
     if (isStreaming) return;
+    saveChat({ turns: [], activeId: null });
     setTurns([]);
     setActiveId(null);
     setHighlight(null);
@@ -194,28 +261,33 @@ export default function Chat() {
 
   return (
     // Mobile: header + conversation fill exactly one screen below the sticky nav, sources follow below.
-    // Desktop (lg): a grid where the header spans both columns and the sources sit beside the conversation.
+    // Desktop (lg): a 12-column grid; the header spans all of it, the conversation takes 8 columns and
+    // the sources 4. The grid has the viewport's height and each column scrolls on its own, so the
+    // sources stay in place however long the thread gets.
     // The inner wrapper is `lg:contents`, so its children become cells of that grid.
-    <div className="lg:grid lg:h-[calc(100dvh-3.5rem)] lg:grid-cols-[minmax(0,1fr)_340px] lg:grid-rows-[auto_minmax(0,1fr)] xl:grid-cols-[minmax(0,1fr)_380px]">
+    <div className="lg:grid lg:h-[calc(100dvh-3.5rem)] lg:grid-cols-12 lg:grid-rows-[auto_minmax(0,1fr)] lg:gap-x-8">
       <div className="flex h-[calc(100dvh-3.5rem)] flex-col lg:contents">
         <PageHeader
           section="Chat"
           detail="Grounded Q&A"
           title="Knowledge Chat"
-          className="shrink-0 pb-6 pt-8 md:pt-14 lg:col-span-2"
+          className="shrink-0 pb-6 pt-8 md:pt-14 lg:col-span-12"
           action={
             turns.length > 0 && (
-              <TextAction onClick={newChat} disabled={isStreaming}>
-                <RotateCcw /> New chat
+              <TextAction onClick={clearHistory} disabled={isStreaming} title="Delete this conversation">
+                <Trash2 /> Clear history
               </TextAction>
             )
           }
         />
 
         {/* ── Conversation: thread on the page, the input strip ruled off at the bottom ── */}
-        <section className="relative flex min-h-0 min-w-0 flex-1 flex-col lg:pr-10">
+        <section className="relative flex min-h-0 min-w-0 flex-1 flex-col lg:col-span-8">
           <AnimatePresence mode="wait" initial={false}>
-            {turns.length === 0 ? (
+            {!hydrated ? (
+              // Until the saved thread is read, show nothing rather than flash the empty state.
+              <div key="loading" className="min-h-0 flex-1" />
+            ) : turns.length === 0 ? (
               <motion.div
                 key="empty"
                 exit={{ opacity: 0, transition: { duration: 0.15 } }}
@@ -231,7 +303,7 @@ export default function Chat() {
                 className="relative flex min-h-0 flex-1 flex-col"
               >
                 <ScrollArea className="min-h-0 flex-1">
-                  <div className="max-w-3xl py-8 pr-4">
+                  <div className="pt-8 pr-4">
                     {turns.map((turn, i) => (
                       <TurnView
                         key={turn.id}
@@ -244,15 +316,23 @@ export default function Chat() {
                         onHoverCite={(n) => turn.id === activeId && setHighlight(n)}
                       />
                     ))}
-                    <div ref={endRef} />
+                    {/* Bottom spacer and scroll target: the newest answer always ends well above the input
+                        strip and its fade, instead of running into the rule. */}
+                    <div ref={endRef} aria-hidden className="h-24" />
                   </div>
                 </ScrollArea>
               </motion.div>
             )}
           </AnimatePresence>
 
-          {/* ── Input strip: one hairline on top that brightens on focus, no floating box ── */}
-          <div className="shrink-0 pb-4">
+          {/* ── Input strip: one hairline on top that brightens on focus, no floating box.
+                 Solid background, pinned to the bottom of the column; the fade above it lets the thread
+                 dissolve into the strip as it scrolls instead of being cut off at the rule. ── */}
+          <div className="sticky bottom-0 z-10 shrink-0 bg-zinc-950 pb-4">
+            <div
+              aria-hidden
+              className="pointer-events-none absolute inset-x-0 -top-12 h-12 bg-gradient-to-t from-zinc-950 to-transparent"
+            />
             <form onSubmit={onSubmit} className="w-full">
               <div className="group/input relative border-t border-zinc-800">
                 <span
@@ -306,7 +386,7 @@ export default function Chat() {
       </div>
 
       {/* ── Sources: set off by a single vertical rule, no panel ── */}
-      <aside className="flex flex-col border-t border-zinc-800 lg:min-h-0 lg:border-l lg:border-t-0 lg:pl-8">
+      <aside className="flex flex-col border-t border-zinc-800 lg:col-span-4 lg:min-h-0 lg:border-l lg:border-t-0 lg:pl-8">
         <div className="flex shrink-0 items-baseline justify-between border-b border-zinc-800 py-5">
           <p className={cn(CAPTION, "text-zinc-300")}>Sources</p>
           {activeSources && activeSources.length > 0 && (

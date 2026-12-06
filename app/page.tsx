@@ -12,7 +12,7 @@ const TABS = [
 ] as const;
 
 // One column for the whole app: the header, Chat, Quiz, Ingest and Eval all share this width and gutter.
-const PAGE = "mx-auto w-full max-w-6xl px-6";
+const PAGE = "mx-auto w-full max-w-7xl px-4 md:px-8";
 
 // Header is h-14 (3.5rem); the Chat tab fills the rest of the viewport: calc(100dvh - 3.5rem).
 export default function Home() {
