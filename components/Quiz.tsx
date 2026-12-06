@@ -9,6 +9,7 @@ import rehypeKatex from "rehype-katex";
 import { ArrowRight, Check, CircleAlert, LoaderCircle, Minus, RotateCcw, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Eyebrow, Kicker, OutlineAction, TitleMark } from "@/components/editorial";
 import { cn } from "@/lib/utils";
 import { normalizeMath } from "@/lib/markdown";
 import {
@@ -80,15 +81,6 @@ function Md({ children, inline = false }: { children: string; inline?: boolean }
 }
 
 // --- Building blocks ---------------------------------------------------------------------------
-
-/** Small uppercase label: the Swiss "caption" used for section names and metadata. */
-function Eyebrow({ children, className }: { children: ReactNode; className?: string }) {
-  return (
-    <p className={cn("font-mono text-[11px] font-medium uppercase tracking-[0.18em] text-zinc-500", className)}>
-      {children}
-    </p>
-  );
-}
 
 /** Solid, square-cornered primary action. */
 function SolidButton({
@@ -869,28 +861,26 @@ export default function Quiz() {
             />
             <CornerMarks />
 
-            <div className="grid md:grid-cols-2">
+            {/* Two equal columns, both centered vertically; the vertical rule sits in the middle of the gap. */}
+            <div className="relative grid grid-cols-1 gap-12 p-8 sm:p-10 md:grid-cols-2 md:items-center md:gap-16 lg:p-14">
+              <span aria-hidden className="absolute inset-y-0 left-1/2 hidden w-px bg-zinc-800 md:block" />
+
               {/* Left: title and facts */}
-              <div className="flex flex-col gap-12 p-8 sm:p-10 lg:p-14">
-                <div className="flex flex-1 flex-col justify-center">
-                  <p className="mb-8 flex items-center gap-3 font-mono text-xs uppercase tracking-widest text-zinc-500">
-                    <span>Quiz Mode</span>
-                    <span aria-hidden className="h-px w-8 bg-zinc-700" />
-                    <span>RAG</span>
-                  </p>
+              <div className="flex flex-col gap-12">
+                <div>
+                  <Kicker section="Quiz Mode" detail="RAG" className="mb-8" />
                   <h2 className="font-serif text-5xl font-normal leading-[1.02] tracking-tight text-zinc-50 lg:text-6xl">
                     Document
                     <br />
                     Assessment
-                    {/* Accent: an amber square in place of the full stop. */}
-                    <span aria-hidden className="ml-1.5 inline-block h-[0.17em] w-[0.17em] bg-amber-400" />
+                    <TitleMark />
                   </h2>
                   <p className="mt-6 max-w-sm text-base leading-relaxed text-zinc-400">
                     Questions are written from the documents you ingested, grounded in their text, and checked as you
                     answer.
                   </p>
                 </div>
-                <dl className="max-w-sm border-t border-zinc-800 text-sm">
+                <dl className="border-t border-zinc-800 text-sm">
                   {[
                     ["Source", "Your ingested documents"],
                     ["Generation", `${BATCH_SIZE} questions at a time`],
@@ -904,11 +894,8 @@ export default function Quiz() {
                 </dl>
               </div>
 
-              {/* Right: the form, set off by a single vertical rule */}
-              <form
-                onSubmit={generate}
-                className="space-y-11 border-t border-zinc-800 bg-zinc-950/60 p-8 sm:p-10 md:border-l md:border-t-0 lg:p-14"
-              >
+              {/* Right: the form (on mobile the facts list's last rule already separates the two) */}
+              <form onSubmit={generate} className="space-y-11">
                 <div>
                   <div className="relative">
                     <input
@@ -961,23 +948,14 @@ export default function Quiz() {
 
                 <div className="space-y-4 border-t border-zinc-800 pt-8">
                   <div className="flex flex-wrap items-center gap-x-5 gap-y-3">
-                    {/* Outlined at rest; lights up solid white on hover while the arrow nudges right. */}
-                    <button
+                    <OutlineAction
                       type="submit"
-                      disabled={starting || !topic.trim()}
-                      className="group inline-flex h-12 items-center gap-3 rounded-sm border border-zinc-700 bg-zinc-900/70 pl-5 pr-4 text-sm font-medium text-zinc-100 transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400 focus-visible:ring-offset-2 focus-visible:ring-offset-zinc-950 enabled:hover:border-zinc-50 enabled:hover:bg-zinc-50 enabled:hover:text-zinc-900 disabled:cursor-not-allowed disabled:border-zinc-800 disabled:bg-transparent disabled:text-zinc-600"
+                      busy={starting}
+                      busyLabel="Writing questions"
+                      disabled={!topic.trim()}
                     >
-                      {starting ? (
-                        <>
-                          Writing questions <LoaderCircle className="h-4 w-4 animate-spin" />
-                        </>
-                      ) : (
-                        <>
-                          Start quiz
-                          <ArrowRight className="h-4 w-4 transition-transform duration-200 ease-out group-enabled:group-hover:translate-x-1" />
-                        </>
-                      )}
-                    </button>
+                      Start quiz
+                    </OutlineAction>
                     <span className="hidden font-mono text-[11px] text-zinc-600 sm:inline">
                       or press{" "}
                       <kbd className="rounded-sm border border-zinc-800 bg-zinc-900 px-1.5 py-0.5 text-zinc-400">

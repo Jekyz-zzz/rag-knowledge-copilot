@@ -45,11 +45,21 @@ Next.js 14 App Router app with a single page (`app/page.tsx`) holding four Radix
 - When the stream finishes (or is aborted), the route inserts a row into `queries`. Aborted requests are still logged, with an `[ABORTED] ` prefix on `answer` and only the partial answer the client received.
 - Client disconnect is detected via `ReadableStream.cancel()` and `req.signal`. Leaving the `for await` loop closes the upstream Groq stream.
 
+**Design system (all four tabs).** One editorial / Swiss look, so switching tabs feels like one app. These are deliberate rules; keep them:
+- Shared pieces live in `components/editorial.tsx`: `CAPTION` (mono uppercase label), `Eyebrow`, `Kicker` ("Section — Detail"), `TitleMark` (the amber square that ends a title), `PageHeader`, `SectionHeading`, `OutlineAction` (the primary action: outlined, solid white on hover, arrow nudges right; also shows a spinner while busy), `TextAction` (mono text button) and `ErrorLine`. Reuse them instead of restyling per tab.
+- Layout: `app/page.tsx` gives every tab, and the nav bar, the same column, `mx-auto max-w-6xl px-6` (the `PAGE` constant). Chat, Ingest and Eval open with a `PageHeader` (kicker, `font-serif text-4xl` title, lede, optional action); Quiz's lobby carries its own title.
+- No `Card` (the shadcn `card.tsx` was removed), no shadows, no decorative gradients, no glow (`blur-*`, colored `shadow-[0_0…]`). Separate with whitespace and `border-zinc-800` hairlines. Corners are `rounded-sm` or square.
+- Colors: zinc surfaces, white `zinc-50` for primary text and actions, amber only as a small accent (title squares, active-tab number, toggle checks), emerald/rose for right/wrong and success/error. No indigo.
+- Type: `font-serif` (Lora) for page titles, questions, scores and document/question titles in tables; `font-sans` (Inter) for UI; `font-mono` for captions, numbers (01, 02…) and metadata. Text is left-aligned, including table columns.
+- Tables are the shadcn `Table` with `px-0` cells, mono caption heads and a closing rule under the last row (`[&_tr:last-child]:border-b`).
+- Toggles (nav tabs, Ingest source, Quiz count/type) are underline toggles: hover draws the rule from the left, the active one is white with a full rule.
+
 **Chat UI (`components/Chat.tsx`).**
+- Layout: on `lg` a grid where the `PageHeader` spans both columns and the Sources column (340/380px) sits beside the conversation, split by one `border-l`. Below `lg`, header + conversation fill exactly one screen (`h-[calc(100dvh-3.5rem)]`, via a wrapper that is `lg:contents`) and Sources follow underneath. The input is a strip under one hairline that brightens on focus, not a floating box.
 - Each turn's status is one of `streaming`, `done`, `stopped` or `error`. `isStreaming` is derived from the turns, not stored separately.
 - An `AbortController` in a ref backs the Stop button. The component aborts the in-flight stream on unmount (Radix Tabs unmount inactive tabs).
 - Answers are rendered with `react-markdown` + `remark-gfm` + `remark-math` (`singleDollarTextMath: false`) / `rehype-katex` inside Tailwind `prose`. Only `$$...$$` is math, so prices like `$5` stay text; the same config is used in `Quiz.tsx`. KaTeX CSS is imported at the top of `app/globals.css`. `normalizeMath()` (`lib/markdown.ts`) first turns gpt-oss's `\(...\)` into inline `$$...$$` and `\[...\]` into a display block.
-- `linkCitations()` rewrites `[n]` and gpt-oss's `【n】` / `【n†L…】` into `#cite-n` links, which are rendered as clickable pills that highlight the Sources sidebar. It skips code spans and `$$math$$` and replaces U+202F narrow spaces.
+- `linkCitations()` rewrites `[n]` and gpt-oss's `【n】` / `【n†L…】` into `#cite-n` links, which are rendered as small square mono pills that highlight the matching source (a 2px white left rule, like a hovered quiz answer). It skips code spans and `$$math$$` and replaces U+202F narrow spaces.
 
 **Quiz (`POST /api/quiz`).** Generates a batch of questions (the UI asks for `BATCH_SIZE` = 3) and prefetches the next batch while the user answers. A quiz is spread over several moderate calls instead of one burst against Groq's 8k tokens-per-minute limit, and Next is usually instant.
 - Body is `{ topic, type, count, startIndex, previousQuestions }` (`QuizBatchRequest` in `lib/quiz.ts`):
@@ -81,12 +91,10 @@ Next.js 14 App Router app with a single page (`app/page.tsx`) holding four Radix
 - On the last question (or the last one buffered when `exhausted`) the button becomes "See Results". The results screen shows the score and a review table. "Play Again" restarts with the questions already loaded, without new API calls; "Start New Quiz" (or Quit during play) returns to the lobby.
 - The topic, type and count are frozen in `session` when a quiz starts. `generationRef` drops late responses from a previous quiz.
 - The file is split into a logic block (`Session` through `retry()`: fetching, buffer, prefetch, retries) and a render layer. A visual change should not need to touch the logic block.
-- Editorial / Swiss render layer. These are deliberate rules; keep them:
-  - No decorative gradients, no glow (`blur-*`, colored `shadow-[0_0…]`), no `Card` wrappers. Separate with whitespace and `border-zinc-800` rules. The one `linear-gradient` is the lobby's grid pattern (1px lines), not a color fade.
-  - Left-aligned text. Solid colors: white `zinc-50` primary actions with `rounded-sm`; emerald/rose only for right/wrong; amber only as the lobby's small accent (title square, toggle checks).
-  - `font-serif` (Lora, from `next/font` in `app/layout.tsx`) for the lobby title, questions, the results score and the review table's questions. `font-sans` (Inter) for UI.
-  - Width: the Quiz tab container in `app/page.tsx` is `max-w-5xl` so the lobby columns fit the serif title (at `lg:text-6xl`, "Assessment" is about 330px wide). The play and results screens narrow themselves to `max-w-3xl`.
-  - Lobby: a thin-bordered frame with corner marks, a faint 40px grid (masked to fade out) and 5% SVG noise (`NOISE_URI`). Two columns split by one vertical rule: mono eyebrow, serif title ending in an amber square, and facts | the form. The topic is an underline-only input with a floating label and a bright rule that sweeps in on focus. Count and type are toggle groups (hover draws the underline from the left; the active one gets an amber check), not dropdowns. Start is outlined and turns solid white on hover while its arrow nudges right.
+- Render layer, on top of the app-wide design system above:
+  - The one `linear-gradient` is the lobby's grid pattern (1px lines), not a color fade.
+  - Width: the lobby uses the shared `max-w-6xl` column; the play and results screens narrow themselves to `max-w-3xl`.
+  - Lobby: a thin-bordered frame with corner marks, a faint 40px grid (masked to fade out) and 5% SVG noise (`NOISE_URI`). Two equal columns (`grid-cols-1 md:grid-cols-2`, `gap-16`, `md:items-center` so both are centered vertically); the vertical rule is drawn in the middle of the gap (`left-1/2`). Left: kicker, serif title ending in an amber square, lede and facts. Right: the form. The topic is an underline-only input with a floating label and a bright rule that sweeps in on focus. Count and type are toggle groups (hover draws the underline from the left; the active one gets an amber check), not dropdowns. Start is outlined and turns solid white on hover while its arrow nudges right.
   - Play: a 2px progress rule fixed at the top of the viewport, and a large serif question. Answers are a vertical list split by rules. Hover shows a 2px white left rule and a white letter; correct turns emerald, a wrong pick rose. The explanation sits in a thin-bordered box.
   - Results: "Score: x/y" in serif and a shadcn `Table` review (status, question, your answer). Actions are outline/ghost buttons.
   - Motion is short tweens only (no springs, bounces or confetti), disabled under `useReducedMotion()`. Keyboard: 1–4 / A–D to answer, Enter to continue.
@@ -106,7 +114,7 @@ Next.js 14 App Router app with a single page (`app/page.tsx`) holding four Radix
   - Tailwind **v3** with `shadcn@2.3.0`, the last CLI that supports v3. Newer shadcn versions emit oklch/v4 CSS. Theme variables in `app/globals.css` are HSL channels consumed as `hsl(var(--x))`.
   - `tailwind-merge` stays on v2.
   - `lucide-react` v1 icon names are used (`LoaderCircle`, `CircleCheck`, `CircleAlert`).
-- The project is dark-only: `<html class="dark">`, zinc surfaces and indigo accents (the Quiz tab uses white/zinc only). Fonts: Inter (`--font-sans`) and Lora (`--font-serif`), both via `next/font/google` in `app/layout.tsx`, so `next build` needs network access to fetch them.
+- The project is dark-only: `<html class="dark">`, zinc surfaces, white actions and amber accents (see Design system). Fonts: Inter (`--font-sans`) and Lora (`--font-serif`), both via `next/font/google` in `app/layout.tsx`, so `next build` needs network access to fetch them.
 
 ## Conventions
 

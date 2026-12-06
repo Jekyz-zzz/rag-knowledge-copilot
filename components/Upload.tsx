@@ -2,20 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState, type DragEvent, type FormEvent } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import {
-  CircleAlert,
-  CircleCheck,
-  FileText,
-  FileUp,
-  Globe,
-  Inbox,
-  KeyRound,
-  LoaderCircle,
-  RefreshCw,
-  Trash2,
-  Type,
-  X,
-} from "lucide-react";
+import { Check, CircleCheck, FileText, FileUp, Globe, KeyRound, LoaderCircle, RefreshCw, Trash2, X } from "lucide-react";
 import {
   AlertDialog,
   AlertDialogCancel,
@@ -26,18 +13,21 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
+import { CAPTION, ErrorLine, OutlineAction, PageHeader, SectionHeading, TextAction } from "@/components/editorial";
 import { cn } from "@/lib/utils";
 import type { DocumentSummary } from "@/app/api/documents/route";
 
-const card = "border-zinc-800 bg-zinc-900/50 shadow-none";
-const field =
-  "border-zinc-800 bg-zinc-950/60 transition-colors placeholder:text-zinc-600 focus-visible:border-indigo-500/60 focus-visible:ring-4 focus-visible:ring-indigo-500/15";
-const accentButton = "bg-indigo-500 text-white shadow-lg shadow-indigo-500/20 hover:bg-indigo-400";
+// Single-line fields are underline-only, like the Quiz topic; the rule turns white on focus.
+const underlineField =
+  "h-11 rounded-none border-0 border-b border-zinc-700 bg-transparent px-0 text-base text-zinc-50 shadow-none transition-colors placeholder:text-zinc-600 focus-visible:border-zinc-50 focus-visible:ring-0 md:text-base";
+// The pasted-text area keeps a hairline frame so its extent stays visible.
+const areaField =
+  "rounded-sm border-zinc-800 bg-transparent shadow-none transition-colors placeholder:text-zinc-600 focus-visible:border-zinc-500 focus-visible:ring-0";
+const invalidField = "border-rose-500/60 focus-visible:border-rose-400";
 
 const dateFormat = new Intl.DateTimeFormat("en-GB", {
   day: "numeric",
@@ -48,10 +38,18 @@ const dateFormat = new Intl.DateTimeFormat("en-GB", {
 });
 
 type Mode = "text" | "pdf" | "url";
-const MODES: { value: Mode; label: string; icon: typeof Type }[] = [
-  { value: "text", label: "Text", icon: Type },
-  { value: "pdf", label: "PDF", icon: FileText },
-  { value: "url", label: "URL", icon: Globe },
+const MODES: { value: Mode; label: string }[] = [
+  { value: "text", label: "Text" },
+  { value: "pdf", label: "PDF" },
+  { value: "url", label: "URL" },
+];
+
+// What happens to an ingested document; mirrors lib/chunker.ts, lib/embedder.ts and lib/extract.ts.
+const PIPELINE: [string, string][] = [
+  ["Chunking", "1,200 chars · 200 overlap"],
+  ["Embedding", "Gemini · 768 dims"],
+  ["Storage", "Supabase pgvector"],
+  ["Limit", "60,000 chars · 4 MB PDF"],
 ];
 const isMode = (v: string): v is Mode => v === "text" || v === "pdf" || v === "url";
 
@@ -158,158 +156,174 @@ export default function Upload() {
     <motion.div
       initial={{ opacity: 0, y: 8 }}
       animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.35, ease: "easeOut" }}
-      className="mx-auto max-w-3xl space-y-6"
+      transition={{ duration: 0.3, ease: "easeOut" }}
+      className="space-y-12"
     >
-      <Card className={card}>
-        <form onSubmit={ingest}>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2 text-base">
-              <FileUp className="h-4 w-4 text-indigo-400" /> Ingest a document
-            </CardTitle>
-            <CardDescription>
-              Add pasted text, a PDF, or a web page. It is split into overlapping chunks, embedded with Gemini, and
-              stored in pgvector.
-            </CardDescription>
-          </CardHeader>
+      <PageHeader
+        section="Ingest"
+        detail="Knowledge base"
+        title="Document Ingestion"
+        description="Add pasted text, a PDF or a web page. It is split into overlapping chunks, embedded with Gemini and stored in pgvector, where the chat and the quiz can find it."
+      />
 
-          <CardContent>
-            <Tabs
-              value={mode}
-              onValueChange={(v) => {
-                if (isMode(v)) {
-                  setMode(v);
-                  setStatus(null);
-                }
-              }}
-            >
-              <TabsList className="mb-5 grid h-10 w-full grid-cols-3 border border-zinc-800 bg-zinc-950/60 p-1">
-                {MODES.map(({ value, label, icon: Icon }) => (
-                  <TabsTrigger
-                    key={value}
-                    value={value}
-                    disabled={loading}
-                    className="gap-1.5 text-zinc-400 data-[state=active]:bg-zinc-800 data-[state=active]:text-zinc-50"
-                  >
-                    <Icon className="h-3.5 w-3.5" />
-                    {label}
-                  </TabsTrigger>
-                ))}
-              </TabsList>
+      {/* Form section: pipeline facts | the form, closed by a hairline rule above the document list. */}
+      <section className="grid grid-cols-1 gap-12 border-b border-zinc-800 pb-14 md:grid-cols-[minmax(0,1fr)_minmax(0,2fr)] md:gap-16">
+        <div>
+          <p className={cn(CAPTION, "mb-4 text-zinc-300")}>Pipeline</p>
+          <dl className="border-t border-zinc-800 text-sm">
+            {PIPELINE.map(([term, desc]) => (
+              <div key={term} className="flex items-baseline justify-between gap-6 border-b border-zinc-800 py-3">
+                <dt className={CAPTION}>{term}</dt>
+                <dd className="text-right text-zinc-300">{desc}</dd>
+              </div>
+            ))}
+          </dl>
+        </div>
 
-              {/* ── Text ── */}
-              <TabsContent value="text" className="mt-0 space-y-4">
-                <Field label="Title" htmlFor="text-title">
-                  <Input
-                    id="text-title"
-                    value={textTitle}
-                    onChange={(e) => setTextTitle(e.target.value)}
-                    placeholder="e.g. Jane Doe – CV"
-                    disabled={loading}
-                    className={field}
-                  />
-                </Field>
-                <Field
-                  label="Content"
-                  htmlFor="text-content"
-                  aside={<span className="tabular-nums">{text.length.toLocaleString()} chars</span>}
+        <form onSubmit={ingest} className="min-w-0 space-y-10">
+          <Tabs
+            value={mode}
+            onValueChange={(v) => {
+              if (isMode(v)) {
+                setMode(v);
+                setStatus(null);
+              }
+            }}
+          >
+            <p className={cn(CAPTION, "mb-4 text-zinc-300")}>Source</p>
+            {/* Same toggle language as the Quiz lobby: underline on hover, white rule and amber check when active. */}
+            <TabsList className="mb-10 flex h-auto w-full justify-start gap-7 rounded-none border-b border-zinc-800 bg-transparent p-0">
+              {MODES.map(({ value, label }) => (
+                <TabsTrigger
+                  key={value}
+                  value={value}
+                  disabled={loading}
+                  className="group relative rounded-none px-0 pb-3 pt-0 text-sm font-normal text-zinc-500 transition-colors hover:text-zinc-300 focus-visible:ring-0 focus-visible:ring-offset-0 focus-visible:text-zinc-300 data-[state=active]:bg-transparent data-[state=active]:text-zinc-50 data-[state=active]:shadow-none"
                 >
-                  <Textarea
-                    id="text-content"
-                    value={text}
-                    onChange={(e) => setText(e.target.value)}
-                    placeholder="Paste document text here…"
-                    rows={12}
-                    disabled={loading}
-                    className={cn("resize-y font-mono text-xs leading-5", field)}
+                  <span
+                    aria-hidden
+                    className="inline-flex w-0 overflow-hidden opacity-0 transition-[width,opacity] duration-200 ease-out group-data-[state=active]:w-5 group-data-[state=active]:opacity-100"
+                  >
+                    <Check className="h-3.5 w-3.5 shrink-0 text-amber-400" strokeWidth={3} />
+                  </span>
+                  {label}
+                  <span
+                    aria-hidden
+                    className="absolute inset-x-0 -bottom-px h-px origin-left scale-x-0 bg-zinc-500 transition-transform duration-300 ease-out group-hover:scale-x-100 group-data-[state=active]:scale-x-100 group-data-[state=active]:bg-zinc-50"
                   />
-                </Field>
-              </TabsContent>
+                </TabsTrigger>
+              ))}
+            </TabsList>
 
-              {/* ── PDF ── */}
-              <TabsContent value="pdf" className="mt-0 space-y-4">
-                <Field label="Title" htmlFor="pdf-title" aside="Optional, defaults to the file name">
+            {/* ── Text ── */}
+            <TabsContent value="text" className="mt-0 space-y-8">
+              <Field label="Title" htmlFor="text-title">
+                <Input
+                  id="text-title"
+                  value={textTitle}
+                  onChange={(e) => setTextTitle(e.target.value)}
+                  placeholder="e.g. Jane Doe – CV"
+                  disabled={loading}
+                  className={underlineField}
+                />
+              </Field>
+              <Field
+                label="Content"
+                htmlFor="text-content"
+                aside={<span className="tabular-nums">{text.length.toLocaleString()} chars</span>}
+              >
+                <Textarea
+                  id="text-content"
+                  value={text}
+                  onChange={(e) => setText(e.target.value)}
+                  placeholder="Paste document text here…"
+                  rows={12}
+                  disabled={loading}
+                  className={cn("resize-y font-mono text-xs leading-5", areaField)}
+                />
+              </Field>
+            </TabsContent>
+
+            {/* ── PDF ── */}
+            <TabsContent value="pdf" className="mt-0 space-y-8">
+              <Field label="Title" htmlFor="pdf-title" aside="Optional, defaults to the file name">
+                <Input
+                  id="pdf-title"
+                  value={pdfTitle}
+                  onChange={(e) => setPdfTitle(e.target.value)}
+                  placeholder={file ? file.name.replace(/\.pdf$/i, "") : "e.g. Annual report 2025"}
+                  disabled={loading}
+                  className={underlineField}
+                />
+              </Field>
+              <Field label="PDF file" htmlFor="pdf-file">
+                <PdfDropzone file={file} onFile={setFile} disabled={loading} />
+              </Field>
+            </TabsContent>
+
+            {/* ── URL ── */}
+            <TabsContent value="url" className="mt-0 space-y-8">
+              <Field label="Title" htmlFor="url-title" aside="Optional, defaults to the page title">
+                <Input
+                  id="url-title"
+                  value={urlTitle}
+                  onChange={(e) => setUrlTitle(e.target.value)}
+                  placeholder="e.g. RAG overview"
+                  disabled={loading}
+                  className={underlineField}
+                />
+              </Field>
+              <Field label="Page URL" htmlFor="url-input">
+                <div className="relative">
+                  <Globe className="pointer-events-none absolute left-0 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-500" />
                   <Input
-                    id="pdf-title"
-                    value={pdfTitle}
-                    onChange={(e) => setPdfTitle(e.target.value)}
-                    placeholder={file ? file.name.replace(/\.pdf$/i, "") : "e.g. Annual report 2025"}
+                    id="url-input"
+                    type="url"
+                    inputMode="url"
+                    value={url}
+                    onChange={(e) => setUrl(e.target.value)}
+                    placeholder="https://example.com/article"
                     disabled={loading}
-                    className={field}
+                    aria-invalid={urlInvalid}
+                    className={cn(underlineField, "pl-7", urlInvalid && invalidField)}
                   />
-                </Field>
-                <Field label="PDF file" htmlFor="pdf-file">
-                  <PdfDropzone file={file} onFile={setFile} disabled={loading} />
-                </Field>
-              </TabsContent>
+                </div>
+                <p className={cn("text-xs", urlInvalid ? "text-rose-400" : "text-zinc-500")}>
+                  {urlInvalid
+                    ? "Enter a full http:// or https:// URL."
+                    : "Public HTML pages, plain text or PDF links. The main content is kept; scripts, styles and navigation are removed."}
+                </p>
+              </Field>
+            </TabsContent>
+          </Tabs>
 
-              {/* ── URL ── */}
-              <TabsContent value="url" className="mt-0 space-y-4">
-                <Field label="Title" htmlFor="url-title" aside="Optional, defaults to the page title">
-                  <Input
-                    id="url-title"
-                    value={urlTitle}
-                    onChange={(e) => setUrlTitle(e.target.value)}
-                    placeholder="e.g. RAG overview"
-                    disabled={loading}
-                    className={field}
-                  />
-                </Field>
-                <Field label="Page URL" htmlFor="url-input">
-                  <div className="relative">
-                    <Globe className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-500" />
-                    <Input
-                      id="url-input"
-                      type="url"
-                      inputMode="url"
-                      value={url}
-                      onChange={(e) => setUrl(e.target.value)}
-                      placeholder="https://example.com/article"
-                      disabled={loading}
-                      aria-invalid={urlInvalid}
-                      className={cn("pl-9", field, urlInvalid && "border-red-500/60 focus-visible:border-red-500/60")}
-                    />
-                  </div>
-                  <p className={cn("text-xs", urlInvalid ? "text-red-400" : "text-zinc-500")}>
-                    {urlInvalid
-                      ? "Enter a full http:// or https:// URL."
-                      : "Public HTML pages, plain text or PDF links. The main content is kept; scripts, styles and navigation are removed."}
-                  </p>
-                </Field>
-              </TabsContent>
-            </Tabs>
-          </CardContent>
-
-          <CardFooter className="flex flex-col items-start gap-3 sm:flex-row sm:items-center">
-            <Button type="submit" disabled={loading || !ready} className={cn("min-w-[9rem]", accentButton)}>
-              {loading ? <LoaderCircle className="animate-spin" /> : <FileUp />}
-              {phase ?? "Ingest"}
-            </Button>
+          <div className="flex flex-col items-start gap-4 border-t border-zinc-800 pt-8 sm:flex-row sm:items-center sm:gap-6">
+            <OutlineAction type="submit" busy={loading} busyLabel={phase} disabled={!ready}>
+              Ingest document
+            </OutlineAction>
 
             <AnimatePresence mode="wait">
               {status && (
-                <motion.p
+                <motion.div
                   key={status.message}
                   initial={{ opacity: 0, y: 4 }}
                   animate={{ opacity: 1, y: 0 }}
                   exit={{ opacity: 0 }}
-                  className={cn(
-                    "flex items-center gap-2 text-sm",
-                    status.kind === "ok" ? "text-emerald-400" : "text-red-400"
-                  )}
                 >
                   {status.kind === "ok" ? (
-                    <CircleCheck className="h-4 w-4 shrink-0" />
+                    <p className="flex items-start gap-2 text-sm text-emerald-400">
+                      <CircleCheck className="mt-0.5 h-4 w-4 shrink-0" />
+                      {status.message}
+                    </p>
                   ) : (
-                    <CircleAlert className="h-4 w-4 shrink-0" />
+                    <ErrorLine>{status.message}</ErrorLine>
                   )}
-                  {status.message}
-                </motion.p>
+                </motion.div>
               )}
             </AnimatePresence>
-          </CardFooter>
+          </div>
         </form>
-      </Card>
+      </section>
 
       <IngestedDocuments refreshSignal={refreshSignal} />
     </motion.div>
@@ -332,10 +346,10 @@ function Field({
   return (
     <div className="space-y-2">
       <div className="flex items-baseline justify-between gap-3">
-        <label htmlFor={htmlFor} className="text-sm font-medium text-zinc-300">
+        <label htmlFor={htmlFor} className={cn(CAPTION, "text-zinc-300")}>
           {label}
         </label>
-        {aside && <span className="text-xs text-zinc-500">{aside}</span>}
+        {aside && <span className="text-xs text-zinc-600">{aside}</span>}
       </div>
       {children}
     </div>
@@ -384,13 +398,11 @@ function PdfDropzone({
   return (
     <div className="space-y-2">
       {file ? (
-        <div className="flex items-center gap-3 rounded-lg border border-zinc-800 bg-zinc-950/60 px-4 py-3">
-          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-red-500/20 bg-red-500/10">
-            <FileText className="h-4 w-4 text-red-300" />
-          </div>
+        <div className="flex items-center gap-4 border-y border-zinc-800 py-4">
+          <FileText className="h-4 w-4 shrink-0 text-zinc-500" />
           <div className="min-w-0 flex-1">
-            <p className="truncate text-sm font-medium text-zinc-200">{file.name}</p>
-            <p className="text-xs text-zinc-500">{formatSize(file.size)}</p>
+            <p className="truncate text-sm text-zinc-100">{file.name}</p>
+            <p className="font-mono text-[11px] text-zinc-500">{formatSize(file.size)}</p>
           </div>
           <Button
             type="button"
@@ -399,7 +411,7 @@ function PdfDropzone({
             onClick={clear}
             disabled={disabled}
             aria-label="Remove file"
-            className="h-8 w-8 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+            className="h-8 w-8 rounded-sm text-zinc-500 hover:bg-transparent hover:text-zinc-50"
           >
             <X />
           </Button>
@@ -414,20 +426,18 @@ function PdfDropzone({
           onDragLeave={() => setDragging(false)}
           onDrop={onDrop}
           className={cn(
-            "flex cursor-pointer flex-col items-center justify-center gap-2 rounded-lg border border-dashed px-6 py-10 text-center transition-colors",
-            dragging
-              ? "border-indigo-400/70 bg-indigo-500/10"
-              : "border-zinc-700 bg-zinc-950/40 hover:border-zinc-600 hover:bg-zinc-900/60",
+            "flex cursor-pointer items-center gap-4 rounded-sm border border-dashed px-5 py-8 transition-colors",
+            dragging ? "border-zinc-50 bg-zinc-900/60" : "border-zinc-700 hover:border-zinc-500",
             disabled && "pointer-events-none opacity-50"
           )}
         >
-          <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-zinc-800 bg-zinc-900">
-            <FileUp className="h-5 w-5 text-indigo-400" />
+          <FileUp className="h-5 w-5 shrink-0 text-zinc-500" />
+          <div>
+            <p className="text-sm text-zinc-300">
+              Drop a PDF here or <span className="text-zinc-50 underline underline-offset-4">browse</span>
+            </p>
+            <p className="mt-1 text-xs text-zinc-500">Up to 4 MB · text-based PDFs (scanned images can’t be read)</p>
           </div>
-          <p className="text-sm text-zinc-300">
-            Drop a PDF here or <span className="font-medium text-indigo-400 underline-offset-4 hover:underline">browse</span>
-          </p>
-          <p className="text-xs text-zinc-500">Up to 4 MB · text-based PDFs (scanned images can’t be read)</p>
         </label>
       )}
       <input
@@ -439,28 +449,14 @@ function PdfDropzone({
         disabled={disabled}
         onChange={(e) => accept(e.target.files?.[0])}
       />
-      {error && (
-        <p role="alert" className="flex items-center gap-1.5 text-xs text-red-400">
-          <CircleAlert className="h-3.5 w-3.5" /> {error}
-        </p>
-      )}
+      {error && <ErrorLine className="text-xs">{error}</ErrorLine>}
     </div>
   );
 }
 
 function SourceBadge({ type }: { type: string }) {
-  const styles: Record<string, string> = {
-    pdf: "border-red-500/25 bg-red-500/10 text-red-300",
-    url: "border-sky-500/25 bg-sky-500/10 text-sky-300",
-    text: "border-zinc-700 bg-zinc-800/80 text-zinc-400",
-  };
   return (
-    <span
-      className={cn(
-        "shrink-0 rounded border px-1.5 py-px font-mono text-[10px] font-medium uppercase tracking-wider",
-        styles[type] ?? styles.text
-      )}
-    >
+    <span className="shrink-0 rounded-sm border border-zinc-800 px-1.5 py-px font-mono text-[10px] uppercase tracking-wider text-zinc-500">
       {type === "text" ? "txt" : type}
     </span>
   );
@@ -552,141 +548,123 @@ function IngestedDocuments({ refreshSignal }: { refreshSignal: number }) {
   }
 
   const initialLoad = loading && docs === null;
+  const head = cn(CAPTION, "h-10 px-0");
 
   return (
-    <Card className={card}>
-      <CardHeader className="flex flex-row items-start justify-between space-y-0">
-        <div className="space-y-1.5">
-          <CardTitle className="flex items-center gap-2 text-base">
-            <FileText className="h-4 w-4 text-indigo-400" /> Ingested Documents
-            {docs && docs.length > 0 && (
-              <span className="rounded-full border border-zinc-700 bg-zinc-800 px-2 py-0.5 text-[11px] font-medium tabular-nums text-zinc-300">
-                {docs.length}
-              </span>
-            )}
-          </CardTitle>
-          <CardDescription>Everything the chat can search. Deleting a document also removes its chunks.</CardDescription>
-        </div>
-        <Button
-          variant="ghost"
-          size="icon"
-          onClick={() => void load()}
-          disabled={loading}
-          aria-label="Refresh documents"
-          className="text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
-        >
-          <RefreshCw className={cn(loading && "animate-spin")} />
-        </Button>
-      </CardHeader>
+    <section>
+      <SectionHeading
+        title="Ingested documents"
+        meta={docs && docs.length > 0 ? String(docs.length).padStart(2, "0") : undefined}
+        action={
+          <TextAction onClick={() => void load()} disabled={loading} aria-label="Refresh documents">
+            <RefreshCw className={cn(loading && "animate-spin")} /> Refresh
+          </TextAction>
+        }
+      />
+      <p className="mb-6 text-sm text-zinc-500">
+        Everything the chat can search. Deleting a document also removes its chunks.
+      </p>
 
-      <CardContent>
-        {error && (
-          <p className="mb-4 flex items-start gap-2 rounded-lg border border-red-500/20 bg-red-500/10 px-3 py-2 text-sm text-red-300">
-            <CircleAlert className="mt-0.5 h-4 w-4 shrink-0" />
-            <span className="break-words">{error}</span>
-          </p>
-        )}
+      {error && <ErrorLine className="mb-6">{error}</ErrorLine>}
 
-        {initialLoad ? (
-          <div className="space-y-2">
-            {[0, 1, 2].map((i) => (
-              <div key={i} className="flex items-center gap-4 rounded-lg border border-zinc-800/60 px-4 py-3">
-                <div className="h-4 w-4 animate-pulse rounded bg-zinc-800" />
-                <div className="h-3 flex-1 animate-pulse rounded bg-zinc-800" />
-                <div className="h-3 w-16 animate-pulse rounded bg-zinc-800" />
-                <div className="h-3 w-28 animate-pulse rounded bg-zinc-800" />
-              </div>
-            ))}
-          </div>
-        ) : docs && docs.length === 0 ? (
-          <div className="flex flex-col items-center justify-center rounded-lg border border-dashed border-zinc-800 px-6 py-12 text-center">
-            <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-xl border border-zinc-800 bg-zinc-900">
-              <Inbox className="h-5 w-5 text-zinc-500" />
+      {initialLoad ? (
+        <div className="border-t border-zinc-800">
+          {[0, 1, 2].map((i) => (
+            <div key={i} className="flex items-center gap-6 border-b border-zinc-800 py-4">
+              <div className="h-3 w-6 animate-pulse bg-zinc-800" />
+              <div className="h-3 flex-1 animate-pulse bg-zinc-800" />
+              <div className="h-3 w-12 animate-pulse bg-zinc-800" />
+              <div className="hidden h-3 w-32 animate-pulse bg-zinc-800 sm:block" />
             </div>
-            <p className="text-sm font-medium text-zinc-300">No documents yet</p>
-            <p className="mt-1 text-sm text-zinc-500">Ingest your first document above to start asking questions.</p>
-          </div>
-        ) : docs ? (
-          <div className="overflow-hidden rounded-lg border border-zinc-800">
-            <Table>
-              <TableHeader>
-                <TableRow className="border-zinc-800 bg-zinc-900/80 hover:bg-zinc-900/80">
-                  <TableHead className="text-zinc-400">Title</TableHead>
-                  <TableHead className="w-20 text-right text-zinc-400">Chunks</TableHead>
-                  <TableHead className="hidden w-44 text-zinc-400 sm:table-cell">Ingested</TableHead>
-                  <TableHead className="w-14" />
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {docs.map((doc) => {
-                  const deleting = deletingId === doc.id;
-                  return (
-                    <TableRow
-                      key={doc.id}
-                      className={cn(
-                        "border-zinc-800/70 transition-opacity hover:bg-zinc-800/30",
-                        deleting && "pointer-events-none opacity-40"
-                      )}
+          ))}
+        </div>
+      ) : docs && docs.length === 0 ? (
+        <div className="border-y border-zinc-800 py-12">
+          <p className={cn(CAPTION, "mb-2")}>Empty</p>
+          <p className="font-serif text-xl text-zinc-200">No documents yet.</p>
+          <p className="mt-1 text-sm text-zinc-500">Ingest your first document above to start asking questions.</p>
+        </div>
+      ) : docs ? (
+        <Table>
+          <TableHeader>
+            <TableRow className="border-zinc-800 hover:bg-transparent">
+              <TableHead className={cn(head, "w-12")}>No.</TableHead>
+              <TableHead className={head}>Title</TableHead>
+              <TableHead className={cn(head, "w-20")}>Chunks</TableHead>
+              <TableHead className={cn(head, "hidden w-48 sm:table-cell")}>Ingested</TableHead>
+              <TableHead className="w-10 px-0" />
+            </TableRow>
+          </TableHeader>
+          <TableBody className="[&_tr:last-child]:border-b">
+            {docs.map((doc, i) => {
+              const deleting = deletingId === doc.id;
+              return (
+                <TableRow
+                  key={doc.id}
+                  className={cn(
+                    "border-zinc-800 transition-opacity hover:bg-zinc-900/40",
+                    deleting && "pointer-events-none opacity-40"
+                  )}
+                >
+                  <TableCell className="px-0 py-4 font-mono text-xs tabular-nums text-zinc-600">
+                    {String(i + 1).padStart(2, "0")}
+                  </TableCell>
+                  <TableCell className="max-w-0 px-0 py-4 pr-4">
+                    <div className="flex items-center gap-3">
+                      <span className="truncate font-serif text-base text-zinc-100" title={doc.title}>
+                        {doc.title}
+                      </span>
+                      <SourceBadge type={doc.source_type} />
+                    </div>
+                  </TableCell>
+                  <TableCell className="px-0 py-4 font-mono text-xs tabular-nums text-zinc-400">
+                    {doc.chunk_count}
+                  </TableCell>
+                  <TableCell className="hidden px-0 py-4 font-mono text-xs text-zinc-500 sm:table-cell">
+                    {dateFormat.format(new Date(doc.created_at))}
+                  </TableCell>
+                  <TableCell className="px-0 py-4 text-right">
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      aria-label={`Delete ${doc.title}`}
+                      onClick={() => openDelete(doc)}
+                      disabled={deletingId !== null}
+                      className="h-8 w-8 rounded-sm text-zinc-500 hover:bg-transparent hover:text-rose-400"
                     >
-                      <TableCell className="max-w-0">
-                        <div className="flex items-center gap-2.5">
-                          {doc.source_type === "url" ? (
-                            <Globe className="h-4 w-4 shrink-0 text-zinc-500" />
-                          ) : (
-                            <FileText className="h-4 w-4 shrink-0 text-zinc-500" />
-                          )}
-                          <span className="truncate font-medium text-zinc-200" title={doc.title}>
-                            {doc.title}
-                          </span>
-                          <SourceBadge type={doc.source_type} />
-                        </div>
-                      </TableCell>
-                      <TableCell className="text-right tabular-nums text-zinc-400">{doc.chunk_count}</TableCell>
-                      <TableCell className="hidden text-zinc-500 sm:table-cell">
-                        {dateFormat.format(new Date(doc.created_at))}
-                      </TableCell>
-                      <TableCell className="text-right">
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          aria-label={`Delete ${doc.title}`}
-                          onClick={() => openDelete(doc)}
-                          disabled={deletingId !== null}
-                          className="h-8 w-8 text-red-400/80 hover:bg-red-500/10 hover:text-red-400"
-                        >
-                          {deleting ? <LoaderCircle className="animate-spin" /> : <Trash2 />}
-                        </Button>
-                      </TableCell>
-                    </TableRow>
-                  );
-                })}
-              </TableBody>
-            </Table>
-          </div>
-        ) : null}
-      </CardContent>
+                      {deleting ? <LoaderCircle className="animate-spin" /> : <Trash2 />}
+                    </Button>
+                  </TableCell>
+                </TableRow>
+              );
+            })}
+          </TableBody>
+        </Table>
+      ) : null}
 
       <AlertDialog open={toDelete !== null} onOpenChange={(open) => !open && closeDelete()}>
         <AlertDialogContent
-          className="border-zinc-800 bg-zinc-900"
+          className="rounded-sm border-zinc-800 bg-zinc-950 sm:rounded-sm"
           onOpenAutoFocus={(e) => {
             e.preventDefault();
             passwordRef.current?.focus();
           }}
         >
-          <form onSubmit={(e) => void confirmDelete(e)} className="grid gap-4">
+          <form onSubmit={(e) => void confirmDelete(e)} className="grid gap-6">
             <AlertDialogHeader>
-              <AlertDialogTitle>Delete this document?</AlertDialogTitle>
+              <p className={cn(CAPTION, "mb-1")}>Delete document</p>
+              <AlertDialogTitle className="font-serif text-2xl font-normal tracking-tight text-zinc-50">
+                Delete this document?
+              </AlertDialogTitle>
               <AlertDialogDescription>
-                <span className="font-medium text-zinc-200">“{toDelete?.title}”</span> and its{" "}
-                {toDelete?.chunk_count ?? 0} chunks will be permanently removed. The chat will no longer be able to
-                cite it. This can’t be undone.
+                <span className="text-zinc-200">“{toDelete?.title}”</span> and its {toDelete?.chunk_count ?? 0} chunks
+                will be permanently removed. The chat will no longer be able to cite it. This can’t be undone.
               </AlertDialogDescription>
             </AlertDialogHeader>
 
             <div className="space-y-2">
-              <label htmlFor="admin-password" className="flex items-center gap-1.5 text-sm font-medium text-zinc-300">
-                <KeyRound className="h-3.5 w-3.5 text-zinc-500" /> Admin password
+              <label htmlFor="admin-password" className={cn(CAPTION, "flex items-center gap-1.5 text-zinc-300")}>
+                <KeyRound className="h-3 w-3" /> Admin password
               </label>
               <Input
                 id="admin-password"
@@ -701,20 +679,13 @@ function IngestedDocuments({ refreshSignal }: { refreshSignal: number }) {
                 disabled={deletingId !== null}
                 placeholder="Required to delete"
                 aria-invalid={dialogError !== null}
-                className={cn(field, dialogError && "border-red-500/60 focus-visible:border-red-500/60 focus-visible:ring-red-500/15")}
+                className={cn(underlineField, dialogError && invalidField)}
               />
               <AnimatePresence>
                 {dialogError && (
-                  <motion.p
-                    role="alert"
-                    initial={{ opacity: 0, y: -4 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    exit={{ opacity: 0 }}
-                    className="flex items-start gap-2 rounded-md border border-red-500/20 bg-red-500/10 px-3 py-2 text-sm text-red-300"
-                  >
-                    <CircleAlert className="mt-0.5 h-4 w-4 shrink-0" />
-                    {dialogError}
-                  </motion.p>
+                  <motion.div initial={{ opacity: 0, y: -4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }}>
+                    <ErrorLine>{dialogError}</ErrorLine>
+                  </motion.div>
                 )}
               </AnimatePresence>
             </div>
@@ -723,12 +694,16 @@ function IngestedDocuments({ refreshSignal }: { refreshSignal: number }) {
               <AlertDialogCancel
                 type="button"
                 disabled={deletingId !== null}
-                className="border-zinc-700 bg-transparent hover:bg-zinc-800"
+                className="rounded-sm border-zinc-700 bg-transparent hover:bg-zinc-900"
               >
                 Cancel
               </AlertDialogCancel>
               {/* A plain submit button, not AlertDialogAction: that one would close the dialog before the server answers. */}
-              <Button type="submit" disabled={deletingId !== null} className="bg-red-500 text-white hover:bg-red-600">
+              <Button
+                type="submit"
+                disabled={deletingId !== null}
+                className="rounded-sm bg-rose-500 text-white hover:bg-rose-600"
+              >
                 {deletingId ? <LoaderCircle className="animate-spin" /> : <Trash2 />}
                 {deletingId ? "Deleting…" : "Delete"}
               </Button>
@@ -736,6 +711,6 @@ function IngestedDocuments({ refreshSignal }: { refreshSignal: number }) {
           </form>
         </AlertDialogContent>
       </AlertDialog>
-    </Card>
+    </section>
   );
 }

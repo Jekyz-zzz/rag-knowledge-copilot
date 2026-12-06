@@ -60,7 +60,7 @@ The **Eval** tab (`POST /api/eval`) reuses steps 5–6 for each question in `scr
 | Layer | Technology |
 |---|---|
 | Framework | Next.js 14 (App Router), TypeScript (strict) |
-| UI | React 18, Tailwind CSS, shadcn/ui (Radix), Framer Motion, dark theme by default |
+| UI | React 18, Tailwind CSS, shadcn/ui (Radix), Framer Motion; one dark editorial design system (serif titles, mono captions, hairline rules, no cards) shared by all four tabs |
 | Vector database | Supabase Postgres + `pgvector` (ivfflat index, cosine distance) |
 | Embeddings | Google Gemini `gemini-embedding-001`, 768 dimensions |
 | Document parsing | `pdf-parse` (PDF text), `cheerio` (web pages), Jina Reader as a fallback for blocked or JavaScript-rendered pages |
@@ -157,7 +157,7 @@ app/
   api/quiz/route.ts        Topic + type + batch size + start index (+ previous questions) → retrieve → a batch of grounded MCQ / true-false / essay questions (JSON)
   api/eval/route.ts        Run eval dataset + LLM-as-judge scoring
   api/documents/route.ts   List documents (GET) / delete one (DELETE ?id=, admin password)
-components/                Chat, Quiz, Upload, EvalDashboard (client components)
+components/                Chat, Quiz, Upload, EvalDashboard (client components); editorial.tsx (shared design-system pieces)
 lib/
   chunker.ts               Paragraph-aware chunking with overlap
   embedder.ts              Gemini embeddings (OpenAI-compatible endpoint)
