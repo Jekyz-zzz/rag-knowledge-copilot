@@ -35,9 +35,9 @@ import {
 } from "@/lib/quiz";
 
 const TYPE_LABELS: Record<QuizType, string> = {
-  mcq: "Pilihan Ganda",
-  tf: "Benar/Salah",
-  essay: "Esai",
+  mcq: "Multiple Choice",
+  tf: "True/False",
+  essay: "Essay",
 };
 
 const LETTERS = ["A", "B", "C", "D"];
@@ -363,7 +363,7 @@ function GradeBox({ score, feedback }: { score: number; feedback: string }) {
       className="grid border border-zinc-800 bg-zinc-900/50 sm:grid-cols-[auto_minmax(0,1fr)]"
     >
       <div className="border-b border-zinc-800 p-6 sm:border-b-0 sm:border-r sm:pr-10">
-        <Eyebrow className="mb-4">Skor</Eyebrow>
+        <Eyebrow className="mb-4">Score</Eyebrow>
         <p className="flex items-baseline gap-1.5 leading-none">
           <span className={cn("font-serif text-6xl tabular-nums tracking-tight", scoreTone(score))}>{score}</span>
           <span className="font-mono text-xs text-zinc-500">/100</span>
@@ -414,18 +414,18 @@ function EssayView({
         onChange={(e) => onDraft(e.target.value)}
         readOnly={grading || done}
         maxLength={MAX_ESSAY_ANSWER_CHARS}
-        placeholder="Tulis jawabanmu di sini…"
+        placeholder="Write your answer here…"
         rows={6}
         className="block w-full resize-y rounded-none border border-zinc-800 bg-transparent p-4 text-base leading-relaxed text-zinc-100 placeholder:text-zinc-600 focus:border-zinc-500 focus:outline-none read-only:text-zinc-400 read-only:focus:border-zinc-800"
       />
       {!done ? (
         <div className="mt-6 space-y-4">
           <div className="flex flex-wrap items-center gap-x-6 gap-y-3">
-            <OutlineAction onClick={onSubmit} busy={grading} busyLabel="Menilai jawaban…" disabled={!draft.trim()}>
-              Nilai Jawaban
+            <OutlineAction onClick={onSubmit} busy={grading} busyLabel="Grading answer…" disabled={!draft.trim()}>
+              Submit Answer
             </OutlineAction>
             <TextAction onClick={onSkip} disabled={grading}>
-              Lewati, lihat jawaban ideal
+              Skip, show the ideal answer
             </TextAction>
           </div>
           {grade?.status === "error" && <ErrorLine>{grade.message}</ErrorLine>}
@@ -433,10 +433,10 @@ function EssayView({
       ) : (
         <div className="mt-8 space-y-4">
           {grade?.status === "graded" && <GradeBox score={grade.score} feedback={grade.feedback} />}
-          <NoteBox title="Jawaban ideal">
+          <NoteBox title="Ideal answer">
             <Md>{q.ideal_answer}</Md>
           </NoteBox>
-          <NoteBox title="Penjelasan">
+          <NoteBox title="Explanation">
             <Md>{q.explanation}</Md>
           </NoteBox>
         </div>
@@ -1111,7 +1111,7 @@ export default function Quiz() {
                   label="Questions"
                   value={count}
                   options={QUIZ_COUNTS}
-                  format={(n) => `${n} soal`}
+                  format={(n) => `${n} questions`}
                   disabled={starting}
                   onChange={setCount}
                 />

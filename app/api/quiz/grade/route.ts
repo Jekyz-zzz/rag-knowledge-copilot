@@ -33,9 +33,9 @@ export async function POST(req: Request) {
     const keyPoints = text(raw.keyPoints);
 
     if (!question || !idealAnswer) return badRequest("question and idealAnswer are required");
-    if (!userAnswer) return badRequest("Tulis jawabanmu dulu sebelum dinilai.");
+    if (!userAnswer) return badRequest("Write your answer before submitting it.");
     if (userAnswer.length > MAX_ESSAY_ANSWER_CHARS) {
-      return badRequest(`Jawaban maksimal ${MAX_ESSAY_ANSWER_CHARS} karakter.`);
+      return badRequest(`Your answer can be at most ${MAX_ESSAY_ANSWER_CHARS} characters.`);
     }
     if ([question, idealAnswer, keyPoints].some((t) => t.length > MAX_GRADE_REFERENCE_CHARS)) {
       return badRequest(`question, idealAnswer and keyPoints must be at most ${MAX_GRADE_REFERENCE_CHARS} characters`);
@@ -45,7 +45,7 @@ export async function POST(req: Request) {
     if (!grade) {
       console.error("DETAIL ERROR QUIZ GRADE: grader returned no valid score");
       return NextResponse.json<QuizErrorResponse>(
-        { error: "Jawaban belum bisa dinilai. Silakan coba lagi." },
+        { error: "Your answer could not be graded. Please try again." },
         { status: 502 }
       );
     }

@@ -122,9 +122,9 @@ const str = (v: unknown): string | null =>
 
 // Models sometimes prefix options with "A. " or "(B)" despite the prompt.
 const LETTER_PREFIX = /^\(?[A-D][.):]\s+/i;
+// Benar/Salah is still accepted (a model may answer an Indonesian topic in Indonesian), but shown as True/False.
 const TRUE_LABEL = /^(true|benar)$/i;
 const FALSE_LABEL = /^(false|salah)$/i;
-const INDONESIAN = /^(benar|salah)$/i;
 
 function toIndex(v: unknown, size: number): number | null {
   const n = typeof v === "number" ? v : Number(v);
@@ -144,12 +144,11 @@ function toChoice(raw: Record<string, unknown>, type: "mcq" | "tf"): ChoiceQuest
   if (index === null) return null;
 
   if (type === "tf") {
-    // Canonical order: true first. The labels follow the model's language (Benar/Salah or True/False).
+    // Canonical order: true first. The labels are always English, like the rest of the UI.
     const trueAt = texts.findIndex((o) => TRUE_LABEL.test(o));
     const falseAt = texts.findIndex((o) => FALSE_LABEL.test(o));
     if (trueAt === -1 || falseAt === -1) return null;
-    const labels = texts.some((o) => INDONESIAN.test(o)) ? ["Benar", "Salah"] : ["True", "False"];
-    return { question, options: labels, correct_answer_index: index === trueAt ? 0 : 1, explanation };
+    return { question, options: ["True", "False"], correct_answer_index: index === trueAt ? 0 : 1, explanation };
   }
 
   if (new Set(texts.map((o) => o.toLowerCase())).size !== size) return null;
@@ -205,7 +204,7 @@ export interface GradeRequest {
   keyPoints?: string;
 }
 
-/** `score` is an integer from 0 to 100; `feedback` is short and in Indonesian. */
+/** `score` is an integer from 0 to 100; `feedback` is short and in English. */
 export interface GradeResponse {
   score: number;
   feedback: string;
