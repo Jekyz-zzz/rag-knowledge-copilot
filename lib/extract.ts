@@ -19,6 +19,9 @@ export class IngestError extends Error {
 export const MAX_PDF_BYTES = 4 * 1024 * 1024;
 // Chunks are embedded in parallel; ~60 chunks stays within Gemini free-tier rate limits.
 export const MAX_TEXT_CHARS = 60_000;
+// Anything shorter is not worth a document row and an embedding call (e.g. a stray "test" or a PDF
+// whose text layer is a page number).
+export const MIN_TEXT_CHARS = 10;
 const MAX_URL_BYTES = 5 * 1024 * 1024;
 const FETCH_TIMEOUT_MS = 15_000;
 const MAX_REDIRECTS = 5;

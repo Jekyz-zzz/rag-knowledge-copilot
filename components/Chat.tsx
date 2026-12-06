@@ -23,7 +23,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import { parseChatStream, type Source } from "@/lib/sources";
 import { normalizeMath } from "@/lib/markdown";
-import { MAX_HISTORY_MESSAGES, type ChatMessage } from "@/lib/history";
+import { MAX_HISTORY_MESSAGES, MAX_QUESTION_CHARS, type ChatMessage } from "@/lib/history";
 import { CAPACITY_MESSAGE } from "@/lib/errors";
 
 // Shown on the empty state; a click sends the question as is.
@@ -348,6 +348,7 @@ export default function Chat() {
                     resizeInput();
                   }}
                   onKeyDown={onKeyDown}
+                  maxLength={MAX_QUESTION_CHARS}
                   placeholder="Ask anything about your documents…"
                   className="max-h-[200px] min-h-[64px] resize-none rounded-none border-0 bg-transparent py-5 pl-0 pr-14 text-[15px] leading-6 text-zinc-100 shadow-none placeholder:text-zinc-600 focus-visible:ring-0 md:text-[15px]"
                 />
@@ -378,8 +379,19 @@ export default function Chat() {
                 )}
               </div>
             </form>
-            <p className="hidden font-mono text-[11px] text-zinc-600 sm:block">
-              Answers come only from your ingested documents · Enter to send, Shift + Enter for a new line
+            <p className="flex justify-between gap-4 font-mono text-[11px] text-zinc-600">
+              <span className="hidden sm:inline">
+                Answers come only from your ingested documents · Enter to send, Shift + Enter for a new line
+              </span>
+              {/* The counter appears near the limit; the textarea's maxLength stops input at it. */}
+              {input.length > MAX_QUESTION_CHARS * 0.8 && (
+                <span
+                  className={cn("ml-auto tabular-nums", input.length >= MAX_QUESTION_CHARS && "text-rose-400")}
+                  aria-live="polite"
+                >
+                  {input.length}/{MAX_QUESTION_CHARS}
+                </span>
+              )}
             </p>
           </div>
         </section>

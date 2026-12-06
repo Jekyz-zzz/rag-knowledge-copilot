@@ -19,6 +19,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { CAPTION, ErrorLine, OutlineAction, PageHeader, SectionHeading, TextAction } from "@/components/editorial";
 import { cn } from "@/lib/utils";
+import { CAPACITY_MESSAGE } from "@/lib/errors";
 import type { DocumentSummary } from "@/app/api/documents/route";
 
 // Single-line fields are underline-only, like the Quiz topic; the rule turns white on focus.
@@ -145,7 +146,11 @@ export default function Upload() {
       }
       setRefreshSignal((x) => x + 1);
     } catch (err) {
-      setStatus({ kind: "error", message: err instanceof Error ? err.message : "Something went wrong" });
+      // fetch() throws a TypeError ("Failed to fetch") when the server is down or drops the connection.
+      setStatus({
+        kind: "error",
+        message: err instanceof TypeError || !(err instanceof Error) ? CAPACITY_MESSAGE : err.message,
+      });
     } finally {
       if (phaseTimer.current) clearTimeout(phaseTimer.current);
       setPhase(null);
@@ -479,7 +484,8 @@ function IngestedDocuments({ refreshSignal }: { refreshSignal: number }) {
     setError(null);
     try {
       const res = await fetch("/api/documents", { cache: "no-store", signal });
-      const data = (await res.json()) as { documents?: DocumentSummary[]; error?: string };
+      // An HTML error page (e.g. a proxy 502) is not JSON: fall back to the status instead of a SyntaxError.
+      const data = (await res.json().catch(() => ({}))) as { documents?: DocumentSummary[]; error?: string };
       if (!res.ok) throw new Error(data.error ?? `Request failed (${res.status})`);
       setDocs(data.documents ?? []);
     } catch (err) {

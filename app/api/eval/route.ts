@@ -4,6 +4,7 @@ import { retrieve } from "@/lib/retriever";
 import OpenAI from "openai";
 import { answerStream, formatContexts, isCapacityError, withFallback } from "@/lib/llm";
 import { CAPACITY_MESSAGE } from "@/lib/errors";
+import { parseModelJson } from "@/lib/quiz";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -50,12 +51,11 @@ async function judge(question: string, contexts: { content: string }[], answer: 
     })
   );
 
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(res.choices[0]?.message?.content ?? "{}");
-  } catch {
-    parsed = {};
-  }
+  // Same tolerant parse as the quiz: a ```json fence or text around the object does not zero the scores.
+  // Unparseable output still scores 0 instead of failing the whole run; it is logged so it shows up.
+  const content = res.choices[0]?.message?.content ?? "";
+  const parsed = parseModelJson(content);
+  if (parsed === undefined) console.error("DETAIL ERROR EVAL: judge returned unparseable JSON:", content.slice(0, 200));
   const obj = typeof parsed === "object" && parsed !== null ? (parsed as Record<string, unknown>) : {};
   return { faithfulness: toScore(obj.faithfulness), relevance: toScore(obj.relevance) };
 }

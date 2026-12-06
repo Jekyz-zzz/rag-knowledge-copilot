@@ -5,6 +5,10 @@ export interface ChatMessage {
   content: string;
 }
 
+/** Longest question /api/chat accepts; the Chat input enforces it too. Questions, not documents, go here. */
+export const MAX_QUESTION_CHARS = 500;
+export const QUESTION_TOO_LONG_MESSAGE = "Question is too long.";
+
 /** Only the most recent messages are sent to the model (5 exchanges). */
 export const MAX_HISTORY_MESSAGES = 10;
 const MAX_MESSAGE_CHARS = 4000;

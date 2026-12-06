@@ -32,10 +32,11 @@ Next.js 14 App Router app with a single page (`app/page.tsx`) holding four Radix
 - `lib/extract.ts` turns PDFs (`pdf-parse`) and web pages (`cheerio`) into text. It holds the SSRF guard (manual redirects, each hop re-checked against private/loopback IPs), the size caps and timeouts.
 - For URLs, `route.ts` `scrapeUrl()` falls back to Jina Reader (`extractUrlViaJina`) when cheerio fails with 422/502/504 or returns under 100 chars. 400 validation errors (including private hosts) are never retried, so internal URLs never reach Jina. `looksBlocked()` and Jina's warning header and HTTP 451 turn Cloudflare/CAPTCHA pages into a 400 with `BLOCKED_MESSAGE`.
 - Expected failures throw `IngestError(status, message)`, which the route maps to that HTTP status.
+- Before any write or embedding call: a PDF must carry the `%PDF-` signature in its first 1 KB (415), the text must be at least `MIN_TEXT_CHARS` = 10 characters (400), and the title must be new. `assertNewTitle()` compares titles case-insensitively with `ilike` (`%`/`_` escaped) and answers 409; the check is best effort, not a unique constraint.
 - The pipeline is `chunkText` (paragraph-aware, 1200 chars, 200 overlap), then the `documents` row, then parallel `embed()` calls, then the `chunks` insert. If any step after the document insert fails, the document row is deleted. `MAX_TEXT_CHARS` exists to keep the parallel embedding within Gemini rate limits.
 
 **Chat (`POST /api/chat`).**
-- Body is `{ question, history }`. `lib/history.ts` sanitizes the history: last 10 messages, max 4000 chars each, old citation numbers stripped.
+- Body is `{ question, history }`. `question` is at most `MAX_QUESTION_CHARS` = 500 (`lib/history.ts`; 400 "Question is too long."); the Chat textarea has the same `maxLength` and shows a counter past 80%. `lib/history.ts` sanitizes the history: last 10 messages, max 4000 chars each, old citation numbers stripped.
 - The retrieval query is the previous user question plus the new question.
 - `retrieve()` calls the `match_chunks` RPC (top-5, similarity ≥ 0.3, ivfflat `probes = 100` set inside the SQL function).
 - `answerStream()` sends `[system, ...history, user: CONTEXT + QUESTION]`. If nothing was retrieved, it yields the exact refusal string `REFUSAL` without calling the LLM.
@@ -114,7 +115,7 @@ Next.js 14 App Router app with a single page (`app/page.tsx`) holding four Radix
 - UI: "Nilai Jawaban" (an `OutlineAction`, busy label "Menilai jawaban…") sends the answer; the textarea is read-only while grading and after. `GradeBox` shows the serif score (emerald ≥ 70, rose < 40) beside the feedback, then the ideal answer and explanation. A failed grade shows an `ErrorLine` and the answer stays editable for another try. "Lewati, lihat jawaban ideal" skips grading, so a user who doesn't know, or a grader that keeps failing, never blocks the quiz. State is `grades` (`EssayGrade` per index); `resetProgress()` aborts an in-flight grade (`gradeRef`).
 - Results: the essay score is the average of the graded answers (skipped ones are left out), and each row shows its score.
 
-**Eval (`POST /api/eval`).** Runs every question in `scripts/eval-dataset.json` through retrieve and answer, then asks the Groq judge (JSON mode, temperature 0) for faithfulness and relevance scores between 0 and 1.
+**Eval (`POST /api/eval`).** Runs every question in `scripts/eval-dataset.json` through retrieve and answer, then asks the Groq judge (JSON mode, temperature 0) for faithfulness and relevance scores between 0 and 1. The verdict is read with `parseModelJson()` (fence- and escape-tolerant); unparseable output scores 0 and is logged rather than failing the run.
 
 **Documents (`/api/documents`).**
 - `GET` lists documents with their chunk count via `chunks(count)`. It needs `dynamic = "force-dynamic"`, because Next 14 caches GET handlers at build time.

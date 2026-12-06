@@ -11,6 +11,7 @@ import {
   looksBlocked,
   MAX_PDF_BYTES,
   MAX_TEXT_CHARS,
+  MIN_TEXT_CHARS,
   type UrlExtraction,
 } from "@/lib/extract";
 
@@ -53,6 +54,15 @@ export async function POST(req: Request) {
         `The extracted text is ${source.text.length.toLocaleString("en-US")} characters; the limit is ${MAX_TEXT_CHARS.toLocaleString("en-US")}. Split it into smaller documents.`
       );
     }
+    if (source.text.trim().length < MIN_TEXT_CHARS) {
+      throw new IngestError(
+        400,
+        source.sourceType === "text"
+          ? `The content is too short. Enter at least ${MIN_TEXT_CHARS} characters.`
+          : "Extracted content is too short or empty."
+      );
+    }
+    await assertNewTitle(source.title);
 
     // ── Unchanged pipeline: chunk → embed → insert ──
     const chunks = chunkText(source.text);
@@ -97,6 +107,31 @@ export async function POST(req: Request) {
     return NextResponse.json(
       { error: error instanceof Error ? error.message : "Unknown error" },
       { status }
+    );
+  }
+}
+
+/* ── Duplicate check ───────────────────────────────────────────────── */
+
+// "%" and "_" are wildcards in ILIKE; escape them (and the escape character) so the title matches literally.
+const escapeLike = (s: string) => s.replace(/[\\%_]/g, (c) => `\\${c}`);
+
+/**
+ * Rejects a title that is already in the knowledge base (case-insensitive), before any embedding call.
+ * Re-ingesting the same page or file would duplicate every chunk, and retrieval would then return the
+ * same passage twice. The check is best effort: two simultaneous ingests can still both pass it.
+ */
+async function assertNewTitle(title: string): Promise<void> {
+  const { data, error } = await supabaseServer()
+    .from("documents")
+    .select("id")
+    .ilike("title", escapeLike(title))
+    .limit(1);
+  if (error) throw new Error(`Failed to check for duplicate documents: ${error.message}`);
+  if (data && data.length > 0) {
+    throw new IngestError(
+      409,
+      `A document titled "${title}" already exists. Delete it first, or ingest this one under a different title.`
     );
   }
 }

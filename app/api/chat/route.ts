@@ -3,7 +3,7 @@ import OpenAI from "openai";
 import { retrieve, type RetrievedChunk } from "@/lib/retriever";
 import { answerStream, isCapacityError } from "@/lib/llm";
 import { CAPACITY_MESSAGE } from "@/lib/errors";
-import { sanitizeHistory } from "@/lib/history";
+import { MAX_QUESTION_CHARS, QUESTION_TOO_LONG_MESSAGE, sanitizeHistory } from "@/lib/history";
 import { supabaseServer } from "@/lib/supabase";
 import { SOURCES_DELIMITER, type Source } from "@/lib/sources";
 
@@ -29,6 +29,12 @@ export async function POST(req: Request) {
     const question = getQuestion(body);
     if (!question) {
       return NextResponse.json({ error: "question is required" }, { status: 400 });
+    }
+    if (question.length > MAX_QUESTION_CHARS) {
+      return NextResponse.json(
+        { error: `${QUESTION_TOO_LONG_MESSAGE} The limit is ${MAX_QUESTION_CHARS} characters.` },
+        { status: 400 }
+      );
     }
     const history = sanitizeHistory((body as Record<string, unknown>).history);
     if (history === null) {
