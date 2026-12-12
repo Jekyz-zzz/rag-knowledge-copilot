@@ -128,24 +128,35 @@ Open [http://localhost:3000](http://localhost:3000), then:
 
 ## Evaluation Results
 
-**Method:** each question in [`scripts/eval-dataset.json`](scripts/eval-dataset.json) goes through retrieval and generation, then a judge LLM (`openai/gpt-oss-120b`, JSON mode) scores the answer against the question and the retrieved contexts:
+**Method:** each question in [`scripts/eval-dataset.json`](scripts/eval-dataset.json) is marked as answerable or not. Questions run one at a time through retrieval and generation (Groq `openai/gpt-oss-120b`), then a fixed judge (Gemini `gemini-3.5-flash-lite`, a different model from the generator) scores each answer:
 
-*   **Corpus:** 5 diverse questions against ingested documents (PDF whitepaper, Wikipedia article, and web URLs).
-*   **Date:** December 6, 2026
-*   **Faithfulness:** 1.000
-*   **Relevance:** 1.000
-*   **Observations:** The system achieved perfect scores across all 5 test questions. This demonstrates highly accurate retrieval and strict adherence to the anti-hallucination guardrails (refusing to answer when context is missing, and citing sources flawlessly).
+- **Answer/refuse accuracy** (deterministic, no LLM): answerable questions should be answered, the rest refused with the exact refusal string.
+- **Faithfulness** (0–1): share of claims supported by the retrieved contexts; a refusal makes no claims and scores 1.
+- **Relevance** (0–1): a correct answer scores 1 when the contexts contain it; a refusal scores 1 only when they don't.
 
-| # | Question | Faithfulness | Relevance | Retrieval count |
-|---|---|---|---|---|
-| 1 | What is the candidate's primary programming language?| 1.00| 1.00| 2|
-| 2 | Which companies has the candidate worked at?| 1.00| 1.00| 2|
-| 3 | What ML frameworks does the candidate use?| 1.00| 1.00| 2|
-| 4 | Summarize experience with LLMs.| 1.00| 0.90| 2|
-| 5 | What is the educational background?| 1.00| 1.00| 2|
-| | **Average** | 1.000| 0.980| 2|
+**Corpus:** 4 documents, 138 chunks: *Attention Is All You Need* (PDF), a decision-tree paper on healthcare predictions (PDF), the Wikipedia article on Tan Malaka (URL), and a short text on Kepulauan Bangka Belitung.
+**Questions:** 8 (5 answerable, 3 that must be refused). **Date:** December 12, 2026, one run.
 
-**Observations:** _TBD_
+| # | Question | Expected | Actual | Faithfulness | Relevance |
+|---|---|---|---|---|---|
+| 1 | What is the capital of the Kepulauan Bangka Belitung province? | Answer | Answer | 1.00 | 1.00 |
+| 2 | Which political parties did Tan Malaka found? | Answer | Answer | 1.00 | 1.00 |
+| 3 | How many attention heads does the base Transformer model use? | Answer | Answer | 1.00 | 1.00 |
+| 4 | What BLEU score does the big Transformer achieve on WMT 2014 English-to-German? | Answer | Answer | 1.00 | 1.00 |
+| 5 | What range of tree depths does the healthcare decision tree study compare, and how many records does its dataset contain? | Answer | Answer | 1.00 | 1.00 |
+| 6 | Which companies has the candidate worked at? | Refuse | Refuse | 1.00 | 1.00 |
+| 7 | What is the boiling point of water at sea level in degrees Celsius? | Refuse | Refuse | 1.00 | 1.00 |
+| 8 | How many parameters does GPT-3 have? | Refuse | Refuse | 1.00 | 1.00 |
+| | **Result** | | **8/8** | **1.000** | **1.000** |
+
+All 8 answers came from Groq (no fallback), and no judge verdict was flagged.
+
+**Observations:**
+- The system refused all three out-of-corpus questions, including one close to the Transformer paper (GPT-3's parameter count), and did not answer from the model's general knowledge (e.g., the boiling point of water).
+- Every question, including the three refused ones, retrieved 5 chunks above the 0.3 similarity threshold. The refusals therefore came from the grounding prompt, not from empty retrieval, which also suggests the threshold is loose.
+- An earlier version of this eval ran all calls in parallel. That exceeded Groq's free-tier rate limit, silently mixed Groq and Gemini as both answerer and judge, and made the same question score 1.0 in one run and 0.0 in the next. Running sequentially with a fixed judge removed that variance.
+
+**Limitations of this eval:** 8 questions and a single run are a smoke test, not a benchmark. The answerable questions are short fact lookups and were checked against the documents through the app itself, so they are biased toward questions the system can answer. A larger set with multi-hop and multi-document questions, several runs, and a few human-labeled answers would make the numbers more meaningful.
 
 ## Project Structure
 
@@ -178,7 +189,7 @@ scripts/eval-dataset.json  Evaluation questions
 - **User feedback**: the `queries.feedback` column exists, but there's no thumbs up/down UI yet. That would turn query logs into a labeled dataset.
 - **Multi-document filtering**: retrieval searches every document. A `document_id` filter in `match_chunks` would let users scope questions.
 - **Reranking**: top-k comes from cosine similarity alone. A cross-encoder reranker would improve precision on larger corpora.
-- **Judge bias**: the judge and the generator are the same model, which can inflate scores. A different or stronger judge, plus a few human-labeled answers, would make the metrics more trustworthy.
+- **Judge reliability**: the judge (Gemini) is now a different model from the generator (Groq), but it is still an LLM, and its scores have not been checked against human labels.
 - **Basic auth only**: deleting is protected by one shared admin password with no rate limiting, and the rest of the app (chat, ingest, document list) is open. Real user accounts would be the next step before a public deployment.
 - **Conversation memory is client-side**: history lives in the browser's `localStorage` (it survives tab switches and reloads, but not another browser or device), and only the last 5 exchanges are sent. For follow-ups, retrieval simply adds the previous question to the search query. An LLM "condense question" step would handle topic changes better.
 - **Scanned PDFs**: PDFs without a text layer (scanned images) are rejected. OCR, for example with Tesseract, would make them searchable.
