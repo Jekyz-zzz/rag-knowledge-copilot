@@ -1,7 +1,16 @@
 [
-  { "question": "What is the candidate's primary programming language?" },
-  { "question": "Which companies has the candidate worked at?" },
-  { "question": "What ML frameworks does the candidate use?" },
-  { "question": "Summarize experience with LLMs." },
-  { "question": "What is the educational background?" }
+  { "question": "What is the capital of the Kepulauan Bangka Belitung province?", "answerable": true },
+  { "question": "Which political parties did Tan Malaka found?", "answerable": true },
+  { "question": "How many attention heads does the base Transformer model use?", "answerable": true },
+  {
+    "question": "What BLEU score does the big Transformer achieve on the WMT 2014 English-to-German translation task?",
+    "answerable": true
+  },
+  {
+    "question": "What range of tree depths does the healthcare decision tree study compare, and how many records does its dataset contain?",
+    "answerable": true
+  },
+  { "question": "Which companies has the candidate worked at?", "answerable": false },
+  { "question": "What is the boiling point of water at sea level in degrees Celsius?", "answerable": false },
+  { "question": "How many parameters does GPT-3 have?", "answerable": false }
 ]

@@ -112,10 +112,19 @@ function wrapContexts(contexts: Pick<RetrievedChunk, "content">[]): string {
 // Appended only when there is history, so single-turn calls (and the eval) keep the exact prompt above.
 const HISTORY_RULE = `Earlier messages are the conversation so far. Use them only to understand what the latest QUESTION refers to (e.g. "he", "that project"). Every fact in your answer must still come from the CONTEXT in the latest message.`;
 
+/** True when an answer is exactly the grounding refusal. Surrounding quotes, emphasis markers and
+ *  whitespace are ignored; an answer that adds anything else to it is not a refusal. */
+export function isRefusal(answer: string): boolean {
+  return answer.replace(/^["'*_\s]+|["'*_\s]+$/g, "") === REFUSAL;
+}
+
 export async function* answerStream(
   question: string,
   contexts: Pick<RetrievedChunk, "content">[],
-  history: ChatMessage[] = []
+  history: ChatMessage[] = [],
+  // Told which provider produced the answer once its stream opened (the eval records it).
+  // Not called when nothing was retrieved, since then no model answers.
+  onProvider?: (name: Provider["name"]) => void
 ): AsyncGenerator<string> {
   // Nothing retrieved above the similarity threshold: refuse without calling the model.
   if (contexts.length === 0) {
@@ -125,8 +134,8 @@ export async function* answerStream(
 
   // A 429 arrives when the stream is created, before any token, so falling back here is seamless.
   // A failure after tokens were sent is not retried: the answer would restart mid-sentence.
-  const stream = await withFallback("chat", ({ client, model }) =>
-    client.chat.completions.create({
+  const stream = await withFallback("chat", async ({ name, client, model }) => {
+    const s = await client.chat.completions.create({
       model,
       temperature: 0.2,
       stream: true,
@@ -135,8 +144,10 @@ export async function* answerStream(
         ...history.map((m) => ({ role: m.role, content: m.content })),
         { role: "user", content: `CONTEXT:\n${wrapContexts(contexts)}\n\nQUESTION: ${question}` },
       ],
-    })
-  );
+    });
+    onProvider?.(name);
+    return s;
+  });
 
   for await (const part of stream) {
     const delta = part.choices[0]?.delta?.content;
