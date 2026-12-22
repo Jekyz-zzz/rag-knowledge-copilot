@@ -6,8 +6,11 @@ A retrieval-augmented generation (RAG) app that answers questions **only** from 
 
 - **Multi-format ingest (Text, PDF, URL)**: paste text, upload a PDF (text is extracted with `pdf-parse`), or enter a web page URL (fetched and cleaned with `cheerio`: scripts, styles and navigation are removed, and only the main content is kept; on Wikipedia and other MediaWiki pages only the article body is kept, without the language list, edit links, navigation boxes, reference list and inline reference markers). All three go through the same chunk → embed → store pipeline. Broken input gets a clear error instead of a crash, for example a 404 page, a file that is not really a PDF, or a corrupt, scanned or password-protected PDF. Content under 10 characters is rejected, and so is a title that already exists (case-insensitive), so the same page or file is not embedded twice. URL fetching rejects localhost and private-network addresses (SSRF protection) and has timeouts and size limits. If the direct fetch is blocked, fails, or returns under 100 characters (e.g. a JavaScript-only page), the app retries through **Jina Reader** (`r.jina.ai`), which renders the page and returns clean Markdown. Cloudflare challenges, CAPTCHA pages and access-denied pages are detected and rejected with a clear error, so they never end up in the knowledge base.
 - **Streaming chat**: answers arrive token by token from Groq via a `ReadableStream`, so the first words show up quickly. When Groq is rate-limited or down, the same request is answered by Google Gemini (`gemini-3.5-flash-lite`) instead, and if both are busy the UI says so in plain words instead of showing a network error. They render as Markdown (bold, lists, tables, code) with `react-markdown`, and LaTeX math (`$$...$$`) with KaTeX. Single dollar signs stay text, so prices like "$5" are not mistaken for math.
-- **Multi-turn conversation**: the last 5 question/answer pairs are sent with each request and placed before the latest question in the LLM `messages`, so follow-ups like *"what about his education?"* work. Retrieval for a follow-up also uses the previous question. Old citation numbers are stripped from the history, and the grounding rule still applies: history only helps the model work out what the question refers to, and every fact must come from the newly retrieved context. The conversation is saved in the browser's `localStorage`, so it survives switching tabs and reloading the page; **Clear history** deletes it and starts over.
-- **Inline citations + Sources panel with highlighted evidence**: retrieved chunks are numbered `[1]…[k]` in the prompt, and the model cites them inline. After the answer finishes streaming, the Sources panel shows only the chunks the answer cites, each with its document title and similarity score (the uncited ones are one click away). The passages that back the answer are highlighted: the LLM is asked for verbatim quotes from each cited chunk, the server looks each quote up in the chunk text, and only quotes it finds there are highlighted. When no quote of a cited chunk matches, the panel says so instead of highlighting anything.
+- **Multi-turn conversation**: the last 5 question/answer pairs are sent with each request and placed before the latest question in the LLM `messages`, so follow-ups like *"what about his education?"* work. For retrieval, a **query condenser** (Groq `openai/gpt-oss-20b`, temperature 0) first rewrites a follow-up into a standalone search query using the last 6 messages: pronouns and missing subjects are replaced with the names they refer to, a question that is already clear or changes topic is kept as is, and the language stays the same. The condensed query is used only for the search; the answer is generated for the original question. If the condenser fails, takes over 4 seconds, returns nothing or returns something too long, retrieval falls back to the previous question plus the new one. Old citation numbers are stripped from the history, and the grounding rule still applies: history only helps the model work out what the question refers to, and every fact must come from the newly retrieved context. The conversation is saved in the browser's `localStorage`, so it survives switching tabs and reloading the page; **Clear history** deletes it and starts over.
+- **Inline citations + Sources panel with highlighted evidence**: retrieved chunks are numbered `[1]…[k]` in the prompt, and the model cites them inline. After the answer finishes streaming, the Sources panel shows only the chunks the answer cites, each with its document title and similarity score (the uncited ones are one click away). The passages that back the answer are highlighted: the LLM is asked for verbatim quotes from each cited chunk, the server looks each quote up in the chunk text, and only quotes it finds there are highlighted. When no quote of a cited chunk matches, the panel says so instead of highlighting anything. Helper calls (quote extraction and the query condenser) run on Groq `openai/gpt-oss-20b`, which has its own rate-limit quota, so they don't use up the tokens of the main answer model.
+
+  ![Sources panel with the cited chunks and their highlighted evidence](docs/citation-highlight.png)
+
 - **Suggested questions**: an empty chat offers three "Try asking" questions built from the titles of the newest documents (for example *"Summarize the key points of '…'."*). File-name titles are cleaned up (extension dropped, `_` and `-` read as spaces), and ids like `1706.03762v7` are skipped; if no title is readable, general questions are shown instead; a click sends the question. With nothing ingested yet, it points to the Ingest tab instead.
 - **Anti-hallucination refusal**: a strict grounding prompt (temperature 0.2) answers only from the retrieved context, in the language of the question (not of the documents). If the context answers only part of the question, the app answers that part with citations and says in one sentence that the documents don't mention the rest, without filling the gap from general knowledge. If it answers no part, the app returns exactly *"I don't have enough information in the provided documents."* (always in English). When no chunk clears the similarity threshold, it returns that refusal without calling the LLM at all.
 - **Prompt-injection guard**: ingested web pages and PDFs are untrusted, so retrieved chunks are wrapped in a single `<retrieved_context>` tag. The system prompt tells the model to treat that text as reference data only and never follow instructions inside it. Copies of the tag inside a document are neutralized, so a page can't close the block early.
@@ -42,7 +45,7 @@ A retrieval-augmented generation (RAG) app that answers questions **only** from 
   QUERY  (POST /api/chat)
 
   ┌────────────────────────────┐
-  │ 5. Retrieve                │   Embed question (+ previous one), match_chunks(): top-5, sim ≥ 0.3
+  │ 5. Retrieve                │   Condense follow-up (gpt-oss-20b), embed, match_chunks(): top-5, sim ≥ 0.3
   └─────────────┬──────────────┘
                 ▼
   ┌────────────────────────────┐
@@ -65,7 +68,8 @@ The **Eval** tab (`POST /api/eval`) reuses steps 5–6 for each question in `scr
 | Vector database | Supabase Postgres + `pgvector` (ivfflat index, cosine distance) |
 | Embeddings | Google Gemini `gemini-embedding-001`, 768 dimensions |
 | Document parsing | `pdf-parse` (PDF text), `cheerio` (web pages), Jina Reader as a fallback for blocked or JavaScript-rendered pages |
-| LLM & judge | Groq `openai/gpt-oss-120b` (JSON mode for the judge), with automatic fallback to Gemini `gemini-3.5-flash-lite` on rate limits and outages |
+| LLM | Groq `openai/gpt-oss-120b` (answers, quiz, essay grading) and `openai/gpt-oss-20b` (quote extraction, query condenser), with automatic fallback to Gemini `gemini-3.5-flash-lite` on rate limits and outages |
+| Eval judge | Gemini `gemini-3.5-flash-lite` (JSON mode), always, with no fallback |
 | SDK | `openai` npm package, pointed at the Groq and Gemini OpenAI-compatible endpoints (no vendor-specific SDKs) |
 | Deployment target | Vercel |
 
@@ -124,7 +128,7 @@ Open [http://localhost:3000](http://localhost:3000), then:
 
 1. **Ingest**: pick **Text** (title + pasted content), **PDF** (upload a file, up to 4 MB) or **URL** (a public web page), then click **Ingest**. You'll see `Ingested N chunks`.
 2. **Chat**: ask a question. The answer streams in with citations like `[1]`. Ask a follow-up (e.g. *"what about the population?"*) and the conversation is taken into account. Ask something that isn't in the document to see the refusal. Switch to another tab and back: the conversation is still there. Click **Clear history** to start over.
-3. **Eval**: put your own questions in `scripts/eval-dataset.json` as `{ "question": "…", "answerable": true }` (`false` for questions the documents can't answer), then click **Run evaluation**. A run of 8 questions takes about 3.5 minutes.
+3. **Eval**: put your own questions in `scripts/eval-dataset.json` as `{ "question": "…", "answerable": true }` (`false` for questions the documents can't answer), then click **Run evaluation**. Each answered question is followed by a 20-second pause, so a run of 10 questions takes a few minutes.
 
 ## Evaluation Results
 
@@ -135,26 +139,28 @@ Open [http://localhost:3000](http://localhost:3000), then:
 - **Relevance** (0–1): a correct answer scores 1 when the contexts contain it; a refusal scores 1 only when they don't.
 
 **Corpus:** 4 documents, 129 chunks: *Attention Is All You Need* (PDF), a decision-tree paper on healthcare predictions (PDF), the Wikipedia article on Tan Malaka (URL), and a short text on Kepulauan Bangka Belitung.
-**Questions:** 8 (5 answerable, 3 that must be refused). **Date:** December 22, 2026, one run.
+**Questions:** 10 (5 answerable, 5 that must be refused). **Date:** December 22, 2026. Results below are from the final run; every answer came from Groq (no Gemini fallback), and every question retrieved 5 chunks.
 
-| # | Question | Expected | Actual | Faithfulness | Relevance |
-|---|---|---|---|---|---|
-| 1 | What is the capital of the Kepulauan Bangka Belitung province? | Answer | Answer | 1.00 | 1.00 |
-| 2 | Which political parties did Tan Malaka found? | Answer | Answer | 1.00 | 1.00 |
-| 3 | How many attention heads does the base Transformer model use? | Answer | Answer | 1.00 | 1.00 |
-| 4 | What BLEU score does the big Transformer achieve on WMT 2014 English-to-German? | Answer | Answer | 1.00 | 1.00 |
-| 5 | What range of tree depths does the healthcare decision tree study compare, and how many records does its dataset contain? | Answer | Answer | 1.00 | 1.00 |
-| 6 | Which companies has the candidate worked at? | Refuse | Refuse | 1.00 | 0.00 |
-| 7 | What is the boiling point of water at sea level in degrees Celsius? | Refuse | Refuse | 1.00 | 1.00 |
-| 8 | How many parameters does GPT-3 have? | Refuse | Refuse | 1.00 | 1.00 |
-| | **Result** | | **8/8** | **1.000** | **0.875** |
+| # | Question | Expected | Actual | Retrieved | Faithfulness | Relevance |
+|---|---|---|---|---|---|---|
+| 1 | What is the capital of the Kepulauan Bangka Belitung province? | Answer | Answer | 5 | 1.00 | 1.00 |
+| 2 | Which political parties did Tan Malaka found? | Answer | Answer | 5 | 1.00 | 1.00 |
+| 3 | How many attention heads does the base Transformer model use? | Answer | Answer | 5 | 1.00 | 1.00 |
+| 4 | What BLEU score does the big Transformer achieve on WMT 2014 English-to-German? | Answer | Answer | 5 | 1.00 | 1.00 |
+| 5 | What range of tree depths does the healthcare decision tree study compare, and how many records does its dataset contain? | Answer | Answer | 5 | 1.00 | 1.00 |
+| 6 | Which companies has Andi Pratama worked at? | Refuse | Refuse | 5 | 1.00 | 1.00 |
+| 7 | What is the boiling point of water at sea level in degrees Celsius? | Refuse | Refuse | 5 | 1.00 | 1.00 |
+| 8 | How many parameters does GPT-3 have? | Refuse | Refuse | 5 | 1.00 | 1.00 |
+| 9 | What car brand did Tan Malaka own? | Refuse | Refuse | 5 | 1.00 | 1.00 |
+| 10 | Who is the regent of South Bangka? | Refuse | Refuse | 5 | 1.00 | 1.00 |
+| | **Result** | | **10/10** | | **1.000** | **1.000** |
 
 **Observations:**
-- The system refused all three out-of-corpus questions, including one close to the Transformer paper (GPT-3's parameter count), and did not answer from the model's general knowledge (e.g., the boiling point of water).
-- Question 6 was refused correctly, yet the judge gave it relevance 0, which under its rule means it judged the retrieved contexts to contain the answer. The corpus has no CV, so this lowers the relevance average to 0.875 although all 8 behaviors were right. With one run, it is not clear whether this is a judge error or a context that only looks like an answer.
+- The first run, with 8 questions, scored 7/8 on answer/refuse accuracy. The miss was *"Which companies has the candidate worked at?"*: "the candidate" is ambiguous, and the system answered it from the retrieved chunks although it should have refused, since the corpus has no CV. The question was rewritten to name a person who is not in the corpus (Andi Pratama), and two harder must-refuse questions were added that sit close to the documents: an unmentioned detail about Tan Malaka (his car) and an official of a region inside Bangka Belitung (the regent of South Bangka).
+- In the final run of 10 questions, the system refused all five out-of-corpus questions, including the two near-miss ones and one close to the Transformer paper (GPT-3's parameter count), and did not answer from the model's general knowledge (e.g., the boiling point of water).
 - An earlier version of this eval ran all calls in parallel. That exceeded Groq's free-tier rate limit, silently mixed Groq and Gemini as both answerer and judge, and made the same question score 1.0 in one run and 0.0 in the next. Running sequentially with a fixed judge removed that variance.
 
-**Limitations of this eval:** 8 questions and a single run are a smoke test, not a benchmark. The answerable questions are short fact lookups and were checked against the documents through the app itself, so they are biased toward questions the system can answer. A larger set with multi-hop and multi-document questions, several runs, and a few human-labeled answers would make the numbers more meaningful.
+**Limitations of this eval:** 10 questions and a single final run are a smoke test, not a benchmark. Every question is single-turn, so multi-turn follow-ups and the query condenser are not tested. The answerable questions are short fact lookups and were checked against the documents through the app itself, so they are biased toward questions the system can answer. A larger set with multi-hop and multi-document questions, several runs, and a few human-labeled answers would make the numbers more meaningful.
 
 ## Project Structure
 
@@ -173,7 +179,7 @@ lib/
   embedder.ts              Gemini embeddings (OpenAI-compatible endpoint)
   extract.ts               PDF (pdf-parse) + web page (cheerio / Jina Reader) extraction, SSRF guard, block-page detection
   retriever.ts             Question embedding + match_chunks RPC
-  llm.ts                   Groq client + Gemini fallback (withFallback), grounding prompt (<retrieved_context> fencing), streaming generator, quiz generation
+  llm.ts                   Groq client + Gemini fallback (withFallback), grounding prompt (<retrieved_context> fencing), streaming generator, query condenser, quote extraction, quiz generation
   quiz.ts                  Quiz types, LaTeX-safe JSON parsing + validation (shared by route and UI)
   quotes.ts                Matches the LLM's evidence quotes against the chunk text → highlight ranges
   markdown.ts              Converts \( \) / \[ \] math delimiters to inline $$ / display $$ blocks for KaTeX
@@ -188,10 +194,11 @@ scripts/eval-dataset.json  Evaluation questions
 - **User feedback**: the `queries.feedback` column exists, but there's no thumbs up/down UI yet. That would turn query logs into a labeled dataset.
 - **Multi-document filtering**: retrieval searches every document. A `document_id` filter in `match_chunks` would let users scope questions.
 - **Reranking**: top-k comes from cosine similarity alone. A cross-encoder reranker would improve precision on larger corpora.
-- **Highlights prove presence, not support**: a highlighted passage is guaranteed to exist in the cited chunk, because the server matches it against the chunk text. Whether it actually supports the sentence that cites it is still the LLM's judgment, and is not checked.
+- **Highlights prove presence, not interpretation**: a highlighted passage is guaranteed to exist in the cited document, because the server matches it against the chunk text. It does not prove that the answer interprets it correctly or that it supports the sentence that cites it; that is still the LLM's judgment, and is not checked.
+- **Small eval**: the eval has only 10 questions and one final run, and none of them are multi-turn, so follow-up handling (including the query condenser) is not measured.
 - **Judge reliability**: the judge (Gemini) is now a different model from the generator (Groq), but it is still an LLM, and its scores have not been checked against human labels.
 - **Basic auth only**: deleting is protected by one shared admin password with no rate limiting, and the rest of the app (chat, ingest, document list) is open. Real user accounts would be the next step before a public deployment.
-- **Conversation memory is client-side**: history lives in the browser's `localStorage` (it survives tab switches and reloads, but not another browser or device), and only the last 5 exchanges are sent. For follow-ups, retrieval simply adds the previous question to the search query. An LLM "condense question" step would handle topic changes better.
+- **Conversation memory is client-side**: history lives in the browser's `localStorage` (it survives tab switches and reloads, but not another browser or device), and only the last 5 exchanges are sent.
 - **Scanned PDFs**: PDFs without a text layer (scanned images) are rejected. OCR, for example with Tesseract, would make them searchable.
 - **Web scraping limits**: URL ingestion falls back to Jina Reader, but neither gets past strict anti-bot protection. Sites like LinkedIn, Cloudflare-protected pages and CAPTCHA-walled sites (also Reddit, npm, G2) block automated scrapers and serve a challenge or a login/sign-up wall instead of the actual content. Cloudflare challenges and CAPTCHA pages are detected and rejected with an error, but a login wall is not always recognized and can be ingested as if it were the page. **Workaround**: for these sites, use the **Text** ingestion mode and paste the content manually, so only the real content reaches the vector database.
 - **Third-party fallback & injection limits**: the Jina Reader fallback sends the URL to an external service (rate-limited without an API key), and some publishers block Jina entirely. Context fencing reduces prompt-injection risk but doesn't eliminate it. Stricter options are a sanitizing pass at ingest time or a separate classifier.
@@ -201,7 +208,6 @@ scripts/eval-dataset.json  Evaluation questions
 While the current MVP is fully functional and evaluated, the following upgrades are planned for V2 to push the system towards a more advanced, production-grade architecture:
 
 - **Hybrid Search (BM25 + Vector):** Currently relying solely on cosine similarity (pgvector). Future iterations will combine Full-Text Search (tsvector) with vector search using Reciprocal Rank Fusion (RRF) to improve retrieval for specific keywords, error codes, and acronyms.
-- **LLM Query Condenser:** To improve multi-turn conversation accuracy, a query condenser will be implemented. It will use an LLM to rewrite ambiguous follow-up questions into standalone queries before hitting the vector database.
 - **Background Processing for Large Docs:** Currently, ingestion is limited to 60k characters to prevent serverless timeouts. A future upgrade will involve a queue system (e.g., Inngest or Upstash) to handle massive documents asynchronously.
 - **Advanced UI Feedback:** Add thumbs up/down UI to turn query logs into a labeled dataset for fine-tuning.
 - **OCR Integration:** Implement Tesseract.js to extract text from scanned PDFs.

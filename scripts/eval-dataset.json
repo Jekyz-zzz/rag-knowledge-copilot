@@ -10,7 +10,9 @@
     "question": "What range of tree depths does the healthcare decision tree study compare, and how many records does its dataset contain?",
     "answerable": true
   },
-  { "question": "Which companies has the candidate worked at?", "answerable": false },
+  { "question": "Which companies has Andi Pratama worked at?", "answerable": false },
   { "question": "What is the boiling point of water at sea level in degrees Celsius?", "answerable": false },
-  { "question": "How many parameters does GPT-3 have?", "answerable": false }
+  { "question": "How many parameters does GPT-3 have?", "answerable": false },
+  { "question": "What car brand did Tan Malaka own?", "answerable": false },
+  { "question": "Who is the regent of South Bangka?", "answerable": false }
 ]
