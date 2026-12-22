@@ -16,6 +16,22 @@ function getQuestion(value: unknown): string | null {
   return typeof q === "string" && q.trim() ? q.trim() : null;
 }
 
+// Titles for the sources panel. Best effort: a failed lookup only means sources without a title.
+async function documentTitles(contexts: RetrievedChunk[]): Promise<Map<string, string>> {
+  const ids = Array.from(new Set(contexts.map((c) => c.document_id).filter((id): id is string => !!id)));
+  const titles = new Map<string, string>();
+  if (ids.length === 0) return titles;
+  const { data, error } = await supabaseServer().from("documents").select("id, title").in("id", ids);
+  if (error) {
+    console.error("DETAIL ERROR CHAT (titles):", error);
+    return titles;
+  }
+  for (const row of data ?? []) {
+    if (typeof row.id === "string" && typeof row.title === "string") titles.set(row.id, row.title);
+  }
+  return titles;
+}
+
 export async function POST(req: Request) {
   try {
     const started = Date.now();
@@ -128,7 +144,13 @@ export async function POST(req: Request) {
         }
 
         // Trailer: delimiter + the retrieved chunks, so the UI can render a Sources panel.
-        const sources: Source[] = contexts.map(({ id, content, similarity }) => ({ id, content, similarity }));
+        const titles = await documentTitles(contexts);
+        const sources: Source[] = contexts.map(({ id, content, similarity, document_id }) => ({
+          id,
+          content,
+          similarity,
+          title: document_id ? titles.get(document_id) : undefined,
+        }));
         push(SOURCES_DELIMITER + JSON.stringify(sources));
 
         await logQuery(fullAnswer);

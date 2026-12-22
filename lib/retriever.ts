@@ -5,6 +5,7 @@ export interface RetrievedChunk {
   id: string;
   content: string;
   similarity: number;
+  document_id?: string;
 }
 
 const MATCH_THRESHOLD = 0.3;
@@ -26,5 +27,10 @@ export async function retrieve(question: string, k = 5): Promise<RetrievedChunk[
 
   const rows: unknown = data;
   if (!Array.isArray(rows)) return [];
-  return rows.filter(isMatch).map(({ id, content, similarity }) => ({ id, content, similarity }));
+  return rows.filter(isMatch).map(({ id, content, similarity, document_id }) => ({
+    id,
+    content,
+    similarity,
+    document_id: typeof document_id === "string" ? document_id : undefined,
+  }));
 }

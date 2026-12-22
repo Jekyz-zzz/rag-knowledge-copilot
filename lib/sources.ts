@@ -8,6 +8,8 @@ export interface Source {
   id: string;
   content: string;
   similarity: number;
+  /** Title of the source document. Missing in chats saved before it existed. */
+  title?: string;
 }
 
 function isSource(value: unknown): value is Source {

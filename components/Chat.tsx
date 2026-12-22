@@ -2,6 +2,7 @@
 
 import {
   createContext,
+  useId,
   useContext,
   useEffect,
   useRef,
@@ -172,6 +173,7 @@ export default function Chat() {
   const [turns, setTurns] = useState<Turn[]>([]);
   const [activeId, setActiveId] = useState<number | null>(null);
   const [highlight, setHighlight] = useState<number | null>(null);
+  const [expanded, setExpanded] = useState<{ turnId: number; n: number } | null>(null);
   const [input, setInput] = useState("");
   const nextId = useRef(1);
   const endRef = useRef<HTMLDivElement>(null);
@@ -203,7 +205,9 @@ export default function Chat() {
   // Derived, not stored, so it can never disagree with the turns themselves.
   const isStreaming = turns.some((t) => t.status === "streaming");
   const activeTurn = turns.find((t) => t.id === activeId) ?? null;
-  const activeSources = activeTurn ? parseChatStream(activeTurn.raw).sources : null;
+  const activeParsed = activeTurn ? parseChatStream(activeTurn.raw) : null;
+  const activeSources = activeParsed?.sources ?? null;
+  const activeCited = citedNumbers(activeParsed?.answer ?? "", activeSources?.length ?? 0);
 
   // Keep the newest message in view: smooth for a new turn, instant while tokens stream in.
   useEffect(() => {
@@ -311,6 +315,7 @@ export default function Chat() {
   function focusSource(turnId: number, n: number) {
     setActiveId(turnId);
     setHighlight(n);
+    setExpanded({ turnId, n });
     // Wait for the sidebar to render the selected turn's sources before scrolling.
     setTimeout(() => {
       document.getElementById(`source-${n}`)?.scrollIntoView({ block: "nearest", behavior: "smooth" });
@@ -461,7 +466,7 @@ export default function Chat() {
           <p className={cn(CAPTION, "text-zinc-300")}>Sources</p>
           {activeSources && activeSources.length > 0 && (
             <span className="font-mono text-[11px] tabular-nums text-zinc-500">
-              {activeSources.length} chunk{activeSources.length > 1 ? "s" : ""}
+              {activeCited.size} cited
             </span>
           )}
         </div>
@@ -470,9 +475,15 @@ export default function Chat() {
             <SourcesList
               key={activeId ?? "none"}
               sources={activeSources}
+              cited={activeCited}
               pending={activeTurn?.status === "streaming"}
               failed={activeTurn?.status === "error"}
               highlight={highlight}
+              expandedN={expanded && expanded.turnId === activeId ? expanded.n : null}
+              onToggle={(n) =>
+                activeId !== null &&
+                setExpanded((cur) => (cur && cur.turnId === activeId && cur.n === n ? null : { turnId: activeId, n }))
+              }
             />
           </div>
         </ScrollArea>
@@ -579,10 +590,13 @@ function TurnView({
   onHoverCite: (n: number | null) => void;
 }) {
   const { answer, sources } = parseChatStream(turn.raw);
+  // The one citation tooltip allowed at a time (id of its pill).
+  const [tip, setTip] = useState<string | null>(null);
   const failed = turn.status === "error";
   const streaming = turn.status === "streaming";
   const stopped = turn.status === "stopped";
   const hasSources = sources !== null && sources.length > 0;
+  const citedCount = citedNumbers(answer, sources?.length ?? 0).size;
 
   return (
     <article className="mt-10 border-t border-zinc-800 pt-10 first:mt-0 first:border-t-0 first:pt-0">
@@ -619,7 +633,7 @@ function TurnView({
               streaming && sources === null && "streaming-cursor"
             )}
           >
-            <CitationContext.Provider value={{ onCite, onHoverCite }}>
+            <CitationContext.Provider value={{ onCite, onHoverCite, sources, tip, setTip }}>
               <ReactMarkdown
                 remarkPlugins={[remarkGfm, [remarkMath, { singleDollarTextMath: false }]]}
                 rehypePlugins={[rehypeKatex]}
@@ -660,7 +674,9 @@ function TurnView({
                 className={cn(active && "text-zinc-50 underline")}
               >
                 <BookOpen />
-                {active ? "Showing" : "Show"} {sources.length} source{sources.length > 1 ? "s" : ""}
+                {citedCount === 0
+                  ? `${active ? "Showing" : "Show"} retrieved chunks`
+                  : `${active ? "Showing" : "Show"} ${citedCount} source${citedCount > 1 ? "s" : ""}`}
               </TextAction>
             )}
             {answer && <CopyButton text={answer} />}
@@ -732,12 +748,16 @@ function CopyButton({ text }: { text: string }) {
 const CitationContext = createContext<{
   onCite: (n: number) => void;
   onHoverCite: (n: number | null) => void;
-}>({ onCite: () => undefined, onHoverCite: () => undefined });
+  sources: Source[] | null;
+  tip: string | null;
+  setTip: (id: string | null) => void;
+}>({ onCite: () => undefined, onHoverCite: () => undefined, sources: null, tip: null, setTip: () => undefined });
 
 const CITE_HREF = /^#cite-(\d+)$/;
 
 // Matches "[n]" (not an existing link) and the "【n】" / "【n†L3-L5】" form gpt-oss sometimes emits.
-const CITATION = /\[(\d+)\](?!\()|【(\d+)(?:†[^】]*)?】/g;
+// Also "[1, 2]" / "[1,2,3]": each number becomes its own pill.
+const CITATION = /\[(\d+(?:\s*,\s*\d+)+)\](?!\()|\[(\d+)\](?!\()|【(\d+)(?:†[^】]*)?】/g;
 
 // Turns citations into "[n](#cite-n)" links so the Markdown renderer hands them to CiteLink.
 // Code spans, fenced blocks (including one still open mid-stream) and $$math$$ are left untouched,
@@ -750,17 +770,20 @@ function linkCitations(markdown: string): string {
     .map((part, i) =>
       i % 2 === 1
         ? part
-        : part.replace(CITATION, (_m, a: string | undefined, b: string | undefined) => {
-            const n = a ?? b;
-            return `[${n}](#cite-${n})`;
+        : part.replace(CITATION, (_m, list: string | undefined, a: string | undefined, b: string | undefined) => {
+            const nums = list ? list.split(",").map((x) => x.trim()) : [(a ?? b) as string];
+            return nums.map((n) => `[${n}](#cite-${n})`).join("");
           })
     )
-    .join("");
+    .join("")
+    // "[1][1]" / "[1] [1]" (same number, only spaces between) is one pill; text in between keeps them apart.
+    .replace(/(\[(\d+)\]\(#cite-\2\))(?:[ \t]*\1)+/g, "$1");
 }
 
 // "[n]" citations render as clickable pills linked to the Sources sidebar; other links open in a new tab.
 function CiteLink({ href, children }: { href?: string; children?: ReactNode }) {
-  const { onCite, onHoverCite } = useContext(CitationContext);
+  const { onCite, onHoverCite, sources, tip, setTip } = useContext(CitationContext);
+  const tipId = useId();
   const match = CITE_HREF.exec(href ?? "");
   if (!match) {
     return (
@@ -770,18 +793,64 @@ function CiteLink({ href, children }: { href?: string; children?: ReactNode }) {
     );
   }
   const n = Number(match[1]);
+  const source = sources?.[n - 1];
+  const snippet = source ? source.content.replace(/\s+/g, " ").trim().slice(0, 160) : "";
   return (
-    <button
-      type="button"
-      onClick={() => onCite(n)}
-      onMouseEnter={() => onHoverCite(n)}
-      onMouseLeave={() => onHoverCite(null)}
-      aria-label={`Source ${n}`}
-      className="not-prose mx-0.5 inline-flex h-[18px] min-w-[18px] -translate-y-px items-center justify-center rounded-sm border border-zinc-700 px-1 align-middle font-mono text-[10px] leading-none text-zinc-300 transition-colors hover:border-zinc-50 hover:bg-zinc-50 hover:text-zinc-950"
-    >
-      {n}
-    </button>
+    <span className="relative not-prose inline-block align-middle">
+      <button
+        type="button"
+        onClick={() => {
+          setTip(null);
+          onCite(n);
+        }}
+        onMouseEnter={() => {
+          onHoverCite(n);
+          setTip(tipId);
+        }}
+        onMouseLeave={() => {
+          onHoverCite(null);
+          setTip(null);
+        }}
+        onFocus={(e) => {
+          onHoverCite(n);
+          // Keyboard focus only: a mouse click focuses the button too and must not reopen the tip.
+          if (e.currentTarget.matches(":focus-visible")) setTip(tipId);
+        }}
+        onBlur={() => {
+          onHoverCite(null);
+          if (tip === tipId) setTip(null);
+        }}
+        aria-label={source?.title ? `Source ${n}: ${source.title}` : `Source ${n}`}
+        className="mx-0.5 inline-flex h-[18px] min-w-[18px] -translate-y-px items-center justify-center rounded-sm border border-zinc-700 px-1 align-middle font-mono text-[10px] leading-none text-zinc-300 transition-colors hover:border-zinc-50 hover:bg-zinc-50 hover:text-zinc-950"
+      >
+        {n}
+      </button>
+      {source && tip === tipId && (
+        <span
+          role="tooltip"
+          className="pointer-events-none absolute bottom-full left-1/2 z-20 mb-2 w-64 -translate-x-1/2 border border-zinc-700 bg-zinc-950 p-3 text-left"
+        >
+          {source.title && (
+            <span className="mb-1.5 block font-serif text-sm leading-snug text-zinc-50">{source.title}</span>
+          )}
+          <span className="block text-xs leading-5 text-zinc-400">
+            {snippet}
+            {source.content.length > snippet.length && "…"}
+          </span>
+        </span>
+      )}
+    </span>
   );
+}
+
+// Source numbers the answer cites ("[1]", "[1, 2]", "【1】"), found with the same rules as the pills.
+function citedNumbers(answer: string, total: number): Set<number> {
+  const out = new Set<number>();
+  for (const m of linkCitations(normalizeMath(answer)).matchAll(/\]\(#cite-(\d+)\)/g)) {
+    const n = Number(m[1]);
+    if (n >= 1 && n <= total) out.add(n);
+  }
+  return out;
 }
 
 // Module-level so the component identities stay stable while the answer streams in.
@@ -794,12 +863,20 @@ function SourcesList({
   pending,
   failed,
   highlight,
+  cited,
+  expandedN,
+  onToggle,
 }: {
+  cited: Set<number>;
+  expandedN: number | null;
+  onToggle: (n: number) => void;
   sources: Source[] | null;
   pending: boolean;
   failed: boolean;
   highlight: number | null;
 }) {
+  const [showAll, setShowAll] = useState(false);
+
   if (sources === null && pending) {
     return (
       <div>
@@ -826,11 +903,15 @@ function SourcesList({
     return <p className="py-6 text-sm leading-6 text-zinc-500">{message}</p>;
   }
 
+  const others = sources.length - cited.size;
   return (
     <div>
+      {cited.size === 0 && <p className="py-6 text-sm leading-6 text-zinc-500">No sources were cited in this answer.</p>}
       {sources.map((s, i) => {
         const n = i + 1;
+        if (!showAll && !cited.has(n)) return null;
         const lit = highlight === n;
+        const open = expandedN === n;
         return (
           <motion.div
             key={s.id}
@@ -868,9 +949,21 @@ function SourcesList({
                   />
                 </div>
               </div>
+              {s.title && <p className="mb-1.5 break-words font-serif text-base leading-snug text-zinc-100">{s.title}</p>}
               <p
+                role="button"
+                tabIndex={0}
+                aria-expanded={open}
+                onClick={() => onToggle(n)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    onToggle(n);
+                  }
+                }}
                 className={cn(
-                  "line-clamp-5 whitespace-pre-wrap break-words text-xs leading-5 transition-colors",
+                  "cursor-pointer whitespace-pre-wrap break-words text-xs leading-5 transition-colors focus-visible:outline-none",
+                  !open && "line-clamp-5",
                   lit ? "text-zinc-200" : "text-zinc-400 group-hover:text-zinc-300"
                 )}
               >
@@ -880,6 +973,11 @@ function SourcesList({
           </motion.div>
         );
       })}
+      {others > 0 && (
+        <TextAction onClick={() => setShowAll((v) => !v)} className="my-5">
+          {showAll ? `Hide ${others} other retrieved chunk${others > 1 ? "s" : ""}` : `Show ${others} other retrieved chunk${others > 1 ? "s" : ""}`}
+        </TextAction>
+      )}
     </div>
   );
 }
