@@ -34,7 +34,7 @@ async function documentTitles(contexts: RetrievedChunk[]): Promise<Map<string, s
   return titles;
 }
 
-const QUOTE_TIMEOUT_MS = 5000;
+const QUOTE_TIMEOUT_MS = 8000;
 
 /**
  * Highlight ranges per source, or null when the lookup was skipped or failed (sources then go out
@@ -53,7 +53,10 @@ async function quoteMarks(
     const quotes = await extractQuotes(question, answer, contexts, cited, abort.signal);
     return new Map(cited.map((n) => [n, matchQuotes(contexts[n - 1].content, quotes.get(n) ?? [])]));
   } catch (err) {
-    if (!abort.signal.aborted) console.error("DETAIL ERROR CHAT (quotes):", err);
+    if (err instanceof OpenAI.APIError && (err.status === 429 || err.status === 503)) {
+      // Expected when both providers are busy: one line, no stack trace.
+      console.warn(`Quote extraction skipped: provider returned ${err.status}.`);
+    } else if (!abort.signal.aborted) console.error("DETAIL ERROR CHAT (quotes):", err);
     else console.warn(`Quote extraction skipped (timeout or client gone after ${QUOTE_TIMEOUT_MS} ms max).`);
     return null;
   } finally {
