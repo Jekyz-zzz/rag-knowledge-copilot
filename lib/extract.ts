@@ -197,6 +197,17 @@ function htmlToText(html: string): { text: string; pageTitle: string } {
     "p, div, section, article, main, header, aside, li, h1, h2, h3, h4, h5, h6, pre, blockquote, tr, table, ul, ol, dl, dt, dd, figure, figcaption"
   ).append("\n\n");
 
+  // MediaWiki (Wikipedia etc.): keep only the article body, without the language list, edit links,
+  // navboxes and the reference list.
+  const mw = $("#mw-content-text .mw-parser-output, .mw-parser-output").first();
+  if (mw.length > 0) {
+    mw.find(
+      "#p-lang, .interlanguage-link, .mw-editsection, .navbox, .vertical-navbox, .navbox-styles, " +
+        ".reflist, .mw-references-wrap, ol.references, sup.reference"
+    ).remove();
+    return { text: normalizeText(mw.text()), pageTitle };
+  }
+
   // Prefer the main content region when the page marks one (skips language menus, sidebars, etc.),
   // otherwise fall back to the whole <body>.
   const main = $("main, [role=main], article").first();
