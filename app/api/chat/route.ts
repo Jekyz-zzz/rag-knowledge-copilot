@@ -1,9 +1,9 @@
 import { NextResponse } from "next/server";
 import OpenAI from "openai";
 import { retrieve, type RetrievedChunk } from "@/lib/retriever";
-import { answerStream, extractQuotes, isCapacityError, isRefusal } from "@/lib/llm";
+import { answerStream, condenseQuestion, extractQuotes, isCapacityError, isRefusal } from "@/lib/llm";
 import { CAPACITY_MESSAGE } from "@/lib/errors";
-import { MAX_QUESTION_CHARS, QUESTION_TOO_LONG_MESSAGE, sanitizeHistory } from "@/lib/history";
+import { MAX_QUESTION_CHARS, QUESTION_TOO_LONG_MESSAGE, sanitizeHistory, type ChatMessage } from "@/lib/history";
 import { supabaseServer } from "@/lib/supabase";
 import { SOURCES_DELIMITER, type Source } from "@/lib/sources";
 import { citedNumbers } from "@/lib/markdown";
@@ -64,6 +64,43 @@ async function quoteMarks(
   }
 }
 
+const CONDENSE_TIMEOUT_MS = 4000;
+
+/**
+ * The retrieval query for a follow-up: the condensed question, or, when the condenser fails, times out,
+ * returns nothing or more than MAX_QUESTION_CHARS, the previous user question plus the new one.
+ */
+async function condensedQuery(question: string, history: ChatMessage[], clientSignal: AbortSignal): Promise<string> {
+  const previousQuestion = history.findLast((m) => m.role === "user")?.content;
+  const fallback = previousQuestion ? `${previousQuestion}\n${question}` : question;
+  const abort = new AbortController();
+  const onClientAbort = () => abort.abort();
+  clientSignal.addEventListener("abort", onClientAbort);
+  const timer = setTimeout(() => abort.abort(), CONDENSE_TIMEOUT_MS);
+  let reason: string;
+  try {
+    const condensed = await condenseQuestion(question, history, abort.signal);
+    if (condensed && condensed.length <= MAX_QUESTION_CHARS) {
+      console.info(`Condensed retrieval query: ${JSON.stringify(condensed)}`);
+      return condensed;
+    }
+    reason = condensed ? `output over ${MAX_QUESTION_CHARS} chars` : "empty output";
+  } catch (err) {
+    reason = abort.signal.aborted
+      ? `timeout or client gone after ${CONDENSE_TIMEOUT_MS} ms max`
+      : err instanceof OpenAI.APIError
+        ? `provider returned ${err.status ?? "an error"}`
+        : err instanceof Error
+          ? err.message
+          : "unknown error";
+  } finally {
+    clearTimeout(timer);
+    clientSignal.removeEventListener("abort", onClientAbort);
+  }
+  console.warn(`Query condenser failed (${reason}); using previous + new question for retrieval.`);
+  return fallback;
+}
+
 export async function POST(req: Request) {
   try {
     const started = Date.now();
@@ -89,10 +126,9 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "history must be an array of { role, content }" }, { status: 400 });
     }
 
-    // A follow-up like "what about his education?" has too little to search on by itself,
-    // so the previous user question is included in the retrieval query.
-    const previousQuestion = history.findLast((m) => m.role === "user")?.content;
-    const retrievalQuery = previousQuestion ? `${previousQuestion}\n${question}` : question;
+    // A follow-up like "what about his education?" has too little to search on by itself, so it is
+    // condensed into a standalone query. Retrieval only: the answer still gets the original question.
+    const retrievalQuery = history.length > 0 ? await condensedQuery(question, history, req.signal) : question;
     const contexts: RetrievedChunk[] = await retrieve(retrievalQuery);
 
     // Start the answer before the 200 goes out: waiting for the first token means a Groq failure at
