@@ -139,7 +139,7 @@ Next.js 14 App Router app with a single page (`app/page.tsx`) holding four Radix
   - Tailwind **v3** with `shadcn@2.3.0`, the last CLI that supports v3. Newer shadcn versions emit oklch/v4 CSS. Theme variables in `app/globals.css` are HSL channels consumed as `hsl(var(--x))`.
   - `tailwind-merge` stays on v2.
   - `lucide-react` v1 icon names are used (`LoaderCircle`, `CircleCheck`, `CircleAlert`).
-- The project is dark-only: `<html class="dark">`, zinc surfaces, white actions and amber accents (see Design system). Fonts: Inter (`--font-sans`) and Lora (`--font-serif`), both via `next/font/google` in `app/layout.tsx`, so `next build` needs network access to fetch them.
+- The project is dark-only: `<html class="dark">`, zinc surfaces, white actions and amber accents (see Design system). Fonts: Inter (`font-sans`) and Lora (`font-serif`) are self-hosted in `public/fonts` (`@font-face` in `app/globals.css`). Not `next/font/google`: in dev it falls back after a 3 s timeout with a different hash per compiler, and the page lost Inter (Times New Roman).
 
 ## Conventions
 

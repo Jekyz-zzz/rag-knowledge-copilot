@@ -6,8 +6,9 @@ const config: Config = {
   theme: {
     extend: {
       fontFamily: {
-        sans: ["var(--font-sans)", "ui-sans-serif", "system-ui", "sans-serif"],
-        serif: ["var(--font-serif)", "ui-serif", "Georgia", "serif"],
+        // @font-face rules in app/globals.css; the "Fallback" faces are metric-matched to avoid layout shift.
+        sans: ["Inter", "Inter Fallback", "ui-sans-serif", "system-ui", "sans-serif"],
+        serif: ["Lora", "Lora Fallback", "ui-serif", "Georgia", "serif"],
       },
       borderRadius: {
         lg: "var(--radius)",
