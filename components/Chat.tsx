@@ -10,6 +10,7 @@ import {
   type FormEvent,
   type KeyboardEvent,
   type ReactNode,
+  type Ref,
 } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import ReactMarkdown, { type Components } from "react-markdown";
@@ -23,11 +24,15 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import { parseChatStream, type Source } from "@/lib/sources";
-import { normalizeMath } from "@/lib/markdown";
+import { validMarks } from "@/lib/quotes";
+import { citedNumbers, linkCitations, normalizeMath } from "@/lib/markdown";
 import { MAX_HISTORY_MESSAGES, MAX_QUESTION_CHARS, type ChatMessage } from "@/lib/history";
 import { CAPACITY_MESSAGE } from "@/lib/errors";
 
 // The empty state suggests questions about the newest documents; a click sends the question as is.
+// Chat sets captions and text actions at 12px (the shared CAPTION is 11px) for readability.
+const CHAT_CAPTION = cn(CAPTION, "text-xs");
+
 const SUGGESTION_COUNT = 3;
 const SUGGESTION_TEMPLATES = [
   (title: string) => `What is the main topic of '${title}'?`,
@@ -337,7 +342,7 @@ export default function Chat() {
           className="shrink-0 pb-6 pt-8 md:pt-14 lg:col-span-12"
           action={
             turns.length > 0 && (
-              <TextAction onClick={clearHistory} disabled={isStreaming} title="Delete this conversation">
+              <TextAction onClick={clearHistory} disabled={isStreaming} title="Delete this conversation" className="text-xs">
                 <Trash2 /> Clear history
               </TextAction>
             )
@@ -442,7 +447,7 @@ export default function Chat() {
                 )}
               </div>
             </form>
-            <p className="flex justify-between gap-4 font-mono text-[11px] text-zinc-600">
+            <p className="flex justify-between gap-4 font-mono text-xs text-zinc-600">
               <span className="hidden sm:inline">
                 Answers come only from your ingested documents · Enter to send, Shift + Enter for a new line
               </span>
@@ -463,9 +468,9 @@ export default function Chat() {
       {/* ── Sources: set off by a single vertical rule, no panel ── */}
       <aside className="flex flex-col border-t border-zinc-800 lg:col-span-4 lg:min-h-0 lg:border-l lg:border-t-0 lg:pl-8">
         <div className="flex shrink-0 items-baseline justify-between border-b border-zinc-800 py-5">
-          <p className={cn(CAPTION, "text-zinc-300")}>Sources</p>
+          <p className={cn(CHAT_CAPTION, "text-zinc-300")}>Sources</p>
           {activeSources && activeSources.length > 0 && (
-            <span className="font-mono text-[11px] tabular-nums text-zinc-500">
+            <span className="font-mono text-xs tabular-nums text-zinc-500">
               {activeCited.size} cited
             </span>
           )}
@@ -533,7 +538,7 @@ function EmptyState({ onPick }: { onPick: (prompt: string) => void }) {
           transition={{ duration: 0.3, ease }}
           className="mt-12 max-w-lg border-t border-zinc-800 pt-6"
         >
-          <p className={cn(CAPTION, "mb-3 text-zinc-500")}>Library — Empty</p>
+          <p className={cn(CHAT_CAPTION, "mb-3 text-zinc-500")}>Library — Empty</p>
           <p className="font-serif text-lg leading-snug text-zinc-300">
             No documents ingested yet. Go to the Ingest tab to add some.
           </p>
@@ -541,7 +546,7 @@ function EmptyState({ onPick }: { onPick: (prompt: string) => void }) {
       )}
       {prompts.length > 0 && (
         <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.3, ease }}>
-          <p className={cn(CAPTION, "mb-4 mt-12 text-zinc-300")}>Try asking</p>
+          <p className={cn(CHAT_CAPTION, "mb-4 mt-12 text-zinc-300")}>Try asking</p>
           {/* A ruled list like the Quiz answers: hover draws a 2px white rule on the left. */}
           <ul className="border-t border-zinc-800">
             {prompts.map((prompt, i) => (
@@ -602,7 +607,7 @@ function TurnView({
     <article className="mt-10 border-t border-zinc-800 pt-10 first:mt-0 first:border-t-0 first:pt-0">
       {/* Question: caption + serif, left-aligned */}
       <motion.div initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.25, ease }}>
-        <p className={cn(CAPTION, "mb-3")}>Question {String(index + 1).padStart(2, "0")}</p>
+        <p className={cn(CHAT_CAPTION, "mb-3")}>Question {String(index + 1).padStart(2, "0")}</p>
         <h3 className="whitespace-pre-wrap break-words font-serif text-2xl leading-snug tracking-tight text-zinc-50">
           {turn.question}
         </h3>
@@ -615,7 +620,7 @@ function TurnView({
         transition={{ duration: 0.25, delay: 0.06, ease }}
         className="mt-6"
       >
-        <p className={cn(CAPTION, "mb-3")}>Answer</p>
+        <p className={cn(CHAT_CAPTION, "mb-3")}>Answer</p>
         {failed && !answer ? (
           <ErrorLine>{turn.error}</ErrorLine>
         ) : answer ? (
@@ -624,7 +629,7 @@ function TurnView({
             animate={{ opacity: 1 }}
             transition={{ duration: 0.3 }}
             className={cn(
-              "prose prose-invert prose-sm max-w-none break-words text-zinc-200",
+              "prose prose-invert prose-base max-w-none break-words text-zinc-200",
               "prose-headings:font-serif prose-headings:font-normal prose-headings:text-zinc-50 prose-strong:text-zinc-50",
               "prose-a:text-zinc-50 prose-a:underline-offset-4",
               "prose-code:rounded-sm prose-code:bg-zinc-800 prose-code:px-1.5 prose-code:py-0.5 prose-code:font-normal prose-code:text-zinc-100 prose-code:before:content-none prose-code:after:content-none",
@@ -655,7 +660,7 @@ function TurnView({
         {/* A connection that dropped mid-answer: the partial answer above, the error below it. */}
         {failed && answer && <ErrorLine className="mt-4">{turn.error}</ErrorLine>}
         {failed && onRetry && (
-          <TextAction onClick={onRetry} className="mt-4">
+          <TextAction onClick={onRetry} className="mt-4 text-xs">
             <RotateCcw /> Try again
           </TextAction>
         )}
@@ -671,7 +676,7 @@ function TurnView({
             {hasSources && (
               <TextAction
                 onClick={onSelect}
-                className={cn(active && "text-zinc-50 underline")}
+                className={cn("text-xs", active && "text-zinc-50 underline")}
               >
                 <BookOpen />
                 {citedCount === 0
@@ -681,7 +686,7 @@ function TurnView({
             )}
             {answer && <CopyButton text={answer} />}
             {stopped && answer && (
-              <span className={cn(CAPTION, "inline-flex items-center gap-1.5")}>
+              <span className={cn(CHAT_CAPTION, "inline-flex items-center gap-1.5")}>
                 <Square className="h-2.5 w-2.5 fill-current" /> Stopped
               </span>
             )}
@@ -722,6 +727,7 @@ function CopyButton({ text }: { text: string }) {
       aria-label={copied ? "Copied" : "Copy answer"}
       title="Copy answer"
       className={cn(
+        "text-xs",
         copied && "text-emerald-400 hover:text-emerald-300",
         state === "failed" && "text-rose-400 hover:text-rose-300"
       )}
@@ -754,31 +760,6 @@ const CitationContext = createContext<{
 }>({ onCite: () => undefined, onHoverCite: () => undefined, sources: null, tip: null, setTip: () => undefined });
 
 const CITE_HREF = /^#cite-(\d+)$/;
-
-// Matches "[n]" (not an existing link) and the "【n】" / "【n†L3-L5】" form gpt-oss sometimes emits.
-// Also "[1, 2]" / "[1,2,3]": each number becomes its own pill.
-const CITATION = /\[(\d+(?:\s*,\s*\d+)+)\](?!\()|\[(\d+)\](?!\()|【(\d+)(?:†[^】]*)?】/g;
-
-// Turns citations into "[n](#cite-n)" links so the Markdown renderer hands them to CiteLink.
-// Code spans, fenced blocks (including one still open mid-stream) and $$math$$ are left untouched,
-// so an index like $$x_{[1]}$$ stays LaTeX. Single $ is plain text (prices), so "[1]" after "$5" still links.
-function linkCitations(markdown: string): string {
-  return markdown
-    // gpt-oss uses narrow no-break spaces (U+202F) in dates/numbers; Inter renders them almost invisibly.
-    .replace(/ /g, " ")
-    .split(/(```[\s\S]*?(?:```|$)|`[^`\n]*`|\$\$[\s\S]*?(?:\$\$|$))/g)
-    .map((part, i) =>
-      i % 2 === 1
-        ? part
-        : part.replace(CITATION, (_m, list: string | undefined, a: string | undefined, b: string | undefined) => {
-            const nums = list ? list.split(",").map((x) => x.trim()) : [(a ?? b) as string];
-            return nums.map((n) => `[${n}](#cite-${n})`).join("");
-          })
-    )
-    .join("")
-    // "[1][1]" / "[1] [1]" (same number, only spaces between) is one pill; text in between keeps them apart.
-    .replace(/(\[(\d+)\]\(#cite-\2\))(?:[ \t]*\1)+/g, "$1");
-}
 
 // "[n]" citations render as clickable pills linked to the Sources sidebar; other links open in a new tab.
 function CiteLink({ href, children }: { href?: string; children?: ReactNode }) {
@@ -821,7 +802,7 @@ function CiteLink({ href, children }: { href?: string; children?: ReactNode }) {
           if (tip === tipId) setTip(null);
         }}
         aria-label={source?.title ? `Source ${n}: ${source.title}` : `Source ${n}`}
-        className="mx-0.5 inline-flex h-[18px] min-w-[18px] -translate-y-px items-center justify-center rounded-sm border border-zinc-700 px-1 align-middle font-mono text-[10px] leading-none text-zinc-300 transition-colors hover:border-zinc-50 hover:bg-zinc-50 hover:text-zinc-950"
+        className="mx-0.5 inline-flex h-5 min-w-5 -translate-y-px items-center justify-center rounded-sm border border-zinc-700 px-1 align-middle font-mono text-xs leading-none text-zinc-300 transition-colors hover:border-zinc-50 hover:bg-zinc-50 hover:text-zinc-950"
       >
         {n}
       </button>
@@ -833,7 +814,7 @@ function CiteLink({ href, children }: { href?: string; children?: ReactNode }) {
           {source.title && (
             <span className="mb-1.5 block font-serif text-sm leading-snug text-zinc-50">{source.title}</span>
           )}
-          <span className="block text-xs leading-5 text-zinc-400">
+          <span className="block text-sm leading-6 text-zinc-400">
             {snippet}
             {source.content.length > snippet.length && "…"}
           </span>
@@ -843,20 +824,72 @@ function CiteLink({ href, children }: { href?: string; children?: ReactNode }) {
   );
 }
 
-// Source numbers the answer cites ("[1]", "[1, 2]", "【1】"), found with the same rules as the pills.
-function citedNumbers(answer: string, total: number): Set<number> {
-  const out = new Set<number>();
-  for (const m of linkCitations(normalizeMath(answer)).matchAll(/\]\(#cite-(\d+)\)/g)) {
-    const n = Number(m[1]);
-    if (n >= 1 && n <= total) out.add(n);
-  }
-  return out;
-}
-
 // Module-level so the component identities stay stable while the answer streams in.
 const markdownComponents: Components = {
   a: ({ href, children }) => <CiteLink href={href}>{children}</CiteLink>,
 };
+
+const QUOTE_NOT_FOUND =
+  "We couldn't locate the exact quote. This is the section the AI referenced, so please check it directly.";
+
+// The chunk text with the quoted passages wrapped in <mark>. `firstRef` lands on the first mark.
+function MarkedText({
+  text,
+  marks,
+  firstRef,
+}: {
+  text: string;
+  marks: [number, number][];
+  firstRef?: Ref<HTMLElement>;
+}) {
+  const parts: ReactNode[] = [];
+  let at = 0;
+  marks.forEach(([start, end], i) => {
+    if (start > at) parts.push(text.slice(at, start));
+    parts.push(
+      <mark key={start} ref={i === 0 ? firstRef : undefined} className="rounded-sm bg-amber-300/15 px-px text-zinc-50">
+        {text.slice(start, end)}
+      </mark>
+    );
+    at = end;
+  });
+  if (at < text.length) parts.push(text.slice(at));
+  return <>{parts}</>;
+}
+
+/** Characters of lead-in kept before the first mark in a collapsed excerpt. */
+const EXCERPT_LEAD_CHARS = 60;
+
+// Where a collapsed excerpt starts: a little before the first mark, at a word boundary.
+function excerptStart(text: string, markStart: number): number {
+  let i = markStart - EXCERPT_LEAD_CHARS;
+  if (i <= 0) return 0;
+  const space = text.slice(i, markStart).search(/\s/);
+  if (space !== -1) i += space;
+  while (i < markStart && /\s/.test(text[i])) i++;
+  return i;
+}
+
+// Chunk text for the Sources panel. With marks, the collapsed view starts near the first mark ("…" in
+// front) so the highlight is visible; the open view shows the whole chunk and scrolls to that mark.
+function SourceText({ text, marks, open }: { text: string; marks?: [number, number][]; open: boolean }) {
+  const firstMark = useRef<HTMLElement>(null);
+  const hasMarks = !!marks && marks.length > 0;
+  useEffect(() => {
+    if (open && hasMarks) firstMark.current?.scrollIntoView({ block: "nearest" });
+  }, [open, hasMarks]);
+
+  if (!marks || marks.length === 0) return <>{text}</>;
+  if (open) return <MarkedText text={text} marks={marks} firstRef={firstMark} />;
+  const from = excerptStart(text, marks[0][0]);
+  if (from === 0) return <MarkedText text={text} marks={marks} />;
+  const shifted = marks.map(([start, end]): [number, number] => [start - from, end - from]);
+  return (
+    <>
+      …<MarkedText text={text.slice(from)} marks={shifted} />
+    </>
+  );
+}
 
 function SourcesList({
   sources,
@@ -912,6 +945,8 @@ function SourcesList({
         if (!showAll && !cited.has(n)) return null;
         const lit = highlight === n;
         const open = expandedN === n;
+        // undefined: not cited, or a chat saved before highlights existed. []: cited, no quote matched.
+        const marks = validMarks(s.marks, s.content.length);
         return (
           <motion.div
             key={s.id}
@@ -939,7 +974,7 @@ function SourcesList({
             </span>
             <div className="min-w-0 flex-1">
               <div className="mb-2 flex items-center gap-3">
-                <span className="shrink-0 font-mono text-[10px] uppercase tracking-[0.18em] text-zinc-500">
+                <span className="shrink-0 font-mono text-xs uppercase tracking-[0.18em] text-zinc-500">
                   Similarity {s.similarity.toFixed(2)}
                 </span>
                 <div className="relative h-px flex-1 bg-zinc-800">
@@ -962,19 +997,22 @@ function SourcesList({
                   }
                 }}
                 className={cn(
-                  "cursor-pointer whitespace-pre-wrap break-words text-xs leading-5 transition-colors focus-visible:outline-none",
+                  "cursor-pointer whitespace-pre-wrap break-words text-sm leading-6 transition-colors focus-visible:outline-none",
                   !open && "line-clamp-5",
                   lit ? "text-zinc-200" : "text-zinc-400 group-hover:text-zinc-300"
                 )}
               >
-                {s.content}
+                <SourceText text={s.content} marks={marks} open={open} />
               </p>
+              {marks?.length === 0 && (
+                <p className="mt-2 text-xs leading-5 text-zinc-500">{QUOTE_NOT_FOUND}</p>
+              )}
             </div>
           </motion.div>
         );
       })}
       {others > 0 && (
-        <TextAction onClick={() => setShowAll((v) => !v)} className="my-5">
+        <TextAction onClick={() => setShowAll((v) => !v)} className="my-5 text-xs">
           {showAll ? `Hide ${others} other retrieved chunk${others > 1 ? "s" : ""}` : `Show ${others} other retrieved chunk${others > 1 ? "s" : ""}`}
         </TextAction>
       )}

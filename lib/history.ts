@@ -13,9 +13,9 @@ export const QUESTION_TOO_LONG_MESSAGE = "Question is too long.";
 export const MAX_HISTORY_MESSAGES = 10;
 const MAX_MESSAGE_CHARS = 4000;
 
-// "[2]" or "【2】" / "【2†L3-L5】". Old citation numbers point at an earlier turn's sources,
+// "[2]", "[1, 2]" or "【2】" / "【2†L3-L5】". Old citation numbers point at an earlier turn's sources,
 // not at the CONTEXT of the current request, so they are removed from history.
-const CITATION = /\s?(?:\[\d+\]|【\d+[^】]*】)/g;
+const CITATION = /\s?(?:\[\d+(?:\s*,\s*\d+)*\]|【\d+[^】]*】)/g;
 
 function isChatMessage(value: unknown): value is ChatMessage {
   if (typeof value !== "object" || value === null) return false;

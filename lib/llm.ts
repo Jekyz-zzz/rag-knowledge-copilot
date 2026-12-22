@@ -155,6 +155,76 @@ export async function* answerStream(
   }
 }
 
+// --- Quote extraction (Sources highlights) -------------------------------------------------------
+
+export const MAX_QUOTES_PER_SOURCE = 2;
+
+// A function, not a constant: INJECTION_GUARD is declared further down.
+const quotePrompt = () => `You find the evidence behind an answer. The ANSWER cites numbered CONTEXT chunks as [1], [2], etc. For each chunk number in CITED, copy up to ${MAX_QUOTES_PER_SOURCE} passages from that chunk that support the sentences of the ANSWER citing it.
+Return the output STRICTLY as a JSON object: {"quotes": [{"source": <chunk number>, "text": "<passage>"}, ...]}. Do not include any text outside the JSON.
+
+Rules:
+- Copy every passage VERBATIM, character for character, from the chunk with that number, in the chunk's original language. Never translate, paraphrase, summarize, fix typos or join separate sentences.
+- A passage is one sentence or a contiguous part of one, at least a few words long.
+- Only use chunk numbers listed in CITED. Leave a chunk out if it contains nothing that supports the answer.
+${INJECTION_GUARD}`;
+
+/**
+ * Asks the model for verbatim supporting passages, at most MAX_QUOTES_PER_SOURCE per cited chunk number.
+ * Returns chunk number -> passages (unverified: lib/quotes.ts matches them against the chunk).
+ * API errors and aborts (`signal`) throw.
+ */
+export async function extractQuotes(
+  question: string,
+  answer: string,
+  contexts: Pick<RetrievedChunk, "content">[],
+  cited: number[],
+  signal?: AbortSignal
+): Promise<Map<number, string[]>> {
+  let content: string;
+  try {
+    const res = await withFallback("quotes", ({ name, client, model }) =>
+      client.chat.completions.create(
+        {
+          model,
+          temperature: 0,
+          response_format: { type: "json_object" },
+          // Keeps gpt-oss fast enough for the 5 s budget; Gemini rejects some values, so Groq only.
+          ...(name === "Groq" ? { reasoning_effort: "low" as const } : {}),
+          messages: [
+            { role: "system", content: quotePrompt() },
+            {
+              role: "user",
+              content: `CONTEXT:\n${wrapContexts(contexts)}\n\nQUESTION: ${question}\n\nANSWER:\n${answer}\n\nCITED: ${cited.join(", ")}`,
+            },
+          ],
+        },
+        { signal }
+      )
+    );
+    content = res.choices[0]?.message?.content ?? "";
+  } catch (err) {
+    const failed = failedGeneration(err);
+    if (failed === null) throw err;
+    content = failed;
+  }
+
+  const out = new Map<number, string[]>();
+  const parsed = parseModelJson(content);
+  const list =
+    typeof parsed === "object" && parsed !== null ? (parsed as Record<string, unknown>).quotes : null;
+  if (!Array.isArray(list)) return out;
+  for (const item of list) {
+    if (typeof item !== "object" || item === null) continue;
+    const { source, text } = item as Record<string, unknown>;
+    const n = Number(source);
+    if (!cited.includes(n) || typeof text !== "string") continue;
+    const quotes = out.get(n) ?? [];
+    if (quotes.length < MAX_QUOTES_PER_SOURCE) out.set(n, [...quotes, text]);
+  }
+  return out;
+}
+
 // --- Quiz ----------------------------------------------------------------------------------------
 
 const QUIZ_FORMATS: Record<QuizType, { label: string; schema: string; rules: string }> = {

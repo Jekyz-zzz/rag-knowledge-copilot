@@ -1,11 +1,13 @@
 import { NextResponse } from "next/server";
 import OpenAI from "openai";
 import { retrieve, type RetrievedChunk } from "@/lib/retriever";
-import { answerStream, isCapacityError } from "@/lib/llm";
+import { answerStream, extractQuotes, isCapacityError, isRefusal } from "@/lib/llm";
 import { CAPACITY_MESSAGE } from "@/lib/errors";
 import { MAX_QUESTION_CHARS, QUESTION_TOO_LONG_MESSAGE, sanitizeHistory } from "@/lib/history";
 import { supabaseServer } from "@/lib/supabase";
 import { SOURCES_DELIMITER, type Source } from "@/lib/sources";
+import { citedNumbers } from "@/lib/markdown";
+import { matchQuotes } from "@/lib/quotes";
 
 export const runtime = "nodejs";
 export const maxDuration = 30;
@@ -30,6 +32,33 @@ async function documentTitles(contexts: RetrievedChunk[]): Promise<Map<string, s
     if (typeof row.id === "string" && typeof row.title === "string") titles.set(row.id, row.title);
   }
   return titles;
+}
+
+const QUOTE_TIMEOUT_MS = 5000;
+
+/**
+ * Highlight ranges per source, or null when the lookup was skipped or failed (sources then go out
+ * without marks). Cited sources get their matched ranges, [] when no quote matched; uncited none.
+ */
+async function quoteMarks(
+  question: string,
+  answer: string,
+  contexts: RetrievedChunk[],
+  abort: AbortController
+): Promise<Map<number, [number, number][]> | null> {
+  const cited = Array.from(citedNumbers(answer, contexts.length)).sort((a, b) => a - b);
+  if (cited.length === 0 || isRefusal(answer)) return null;
+  const timer = setTimeout(() => abort.abort(), QUOTE_TIMEOUT_MS);
+  try {
+    const quotes = await extractQuotes(question, answer, contexts, cited, abort.signal);
+    return new Map(cited.map((n) => [n, matchQuotes(contexts[n - 1].content, quotes.get(n) ?? [])]));
+  } catch (err) {
+    if (!abort.signal.aborted) console.error("DETAIL ERROR CHAT (quotes):", err);
+    else console.warn(`Quote extraction skipped (timeout or client gone after ${QUOTE_TIMEOUT_MS} ms max).`);
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export async function POST(req: Request) {
@@ -86,6 +115,9 @@ export async function POST(req: Request) {
     // Set by cancel() below when the client goes away (Stop button, closed tab, lost connection).
     let cancelled = false;
     const isAborted = () => cancelled || req.signal.aborted;
+    // Stops the quote lookup when the client leaves (or after QUOTE_TIMEOUT_MS).
+    const quoteAbort = new AbortController();
+    req.signal.addEventListener("abort", () => quoteAbort.abort());
 
     const logQuery = async (answer: string) => {
       try {
@@ -144,12 +176,17 @@ export async function POST(req: Request) {
         }
 
         // Trailer: delimiter + the retrieved chunks, so the UI can render a Sources panel.
-        const titles = await documentTitles(contexts);
-        const sources: Source[] = contexts.map(({ id, content, similarity, document_id }) => ({
+        // The quote lookup never fails the answer: on error or timeout the sources go out without marks.
+        const [titles, marks] = await Promise.all([
+          documentTitles(contexts),
+          quoteMarks(question, fullAnswer, contexts, quoteAbort),
+        ]);
+        const sources: Source[] = contexts.map(({ id, content, similarity, document_id }, i) => ({
           id,
           content,
           similarity,
           title: document_id ? titles.get(document_id) : undefined,
+          marks: marks?.get(i + 1),
         }));
         push(SOURCES_DELIMITER + JSON.stringify(sources));
 
@@ -162,6 +199,7 @@ export async function POST(req: Request) {
       },
       cancel() {
         cancelled = true;
+        quoteAbort.abort();
       },
     });
 

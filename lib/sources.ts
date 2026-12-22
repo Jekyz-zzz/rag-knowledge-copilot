@@ -10,6 +10,11 @@ export interface Source {
   similarity: number;
   /** Title of the source document. Missing in chats saved before it existed. */
   title?: string;
+  /**
+   * Character ranges [start, end) of `content` quoted as evidence for the answer.
+   * undefined: not cited (or no quotes were looked up, e.g. older chats); []: cited, but no quote matched.
+   */
+  marks?: [number, number][];
 }
 
 function isSource(value: unknown): value is Source {
