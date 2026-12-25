@@ -1,0 +1,394 @@
+[
+  {
+    "type": "followup",
+    "history": [
+      {
+        "role": "user",
+        "content": "siapa tan malaka?"
+      },
+      {
+        "role": "assistant",
+        "content": "Tan Malaka adalah pejuang kemerdekaan dan tokoh politik Indonesia."
+      }
+    ],
+    "question": "di mana dia lahir?",
+    "expect": [
+      "Suliki"
+    ],
+    "expectDoc": "Tan Malaka"
+  },
+  {
+    "type": "followup",
+    "history": [
+      {
+        "role": "user",
+        "content": "siapa tan malaka?"
+      },
+      {
+        "role": "assistant",
+        "content": "Tan Malaka adalah pejuang kemerdekaan dan tokoh politik Indonesia."
+      },
+      {
+        "role": "user",
+        "content": "di mana dia lahir?"
+      },
+      {
+        "role": "assistant",
+        "content": "Dia lahir di Sumatra Barat."
+      }
+    ],
+    "question": "kapan meninggal?",
+    "expect": [
+      "21 Februari 1949"
+    ],
+    "expectDoc": "Tan Malaka"
+  },
+  {
+    "type": "followup",
+    "history": [
+      {
+        "role": "user",
+        "content": "siapa tan malaka?"
+      },
+      {
+        "role": "assistant",
+        "content": "Tan Malaka adalah pejuang kemerdekaan dan tokoh politik Indonesia."
+      }
+    ],
+    "question": "partai apa yang dia dirikan?",
+    "expect": [
+      "Murba"
+    ],
+    "expectDoc": "Tan Malaka"
+  },
+  {
+    "type": "followup",
+    "history": [
+      {
+        "role": "user",
+        "content": "where is bangka belitung?"
+      },
+      {
+        "role": "assistant",
+        "content": "Bangka Belitung is an Indonesian province made up of islands off Sumatra."
+      }
+    ],
+    "question": "what is its capital?",
+    "expect": [
+      "Pangkalpinang"
+    ],
+    "expectDoc": "Bangka Belitung"
+  },
+  {
+    "type": "followup",
+    "history": [
+      {
+        "role": "user",
+        "content": "di mana bangka belitung?"
+      },
+      {
+        "role": "assistant",
+        "content": "Bangka Belitung adalah provinsi kepulauan di Indonesia, dekat Sumatra."
+      },
+      {
+        "role": "user",
+        "content": "apa ibu kotanya?"
+      },
+      {
+        "role": "assistant",
+        "content": "Ibu kotanya adalah Pangkalpinang."
+      }
+    ],
+    "question": "berapa penduduknya?",
+    "expect": [
+      "1.559.854"
+    ],
+    "expectDoc": "Bangka Belitung"
+  },
+  {
+    "type": "followup",
+    "history": [
+      {
+        "role": "user",
+        "content": "what is the Transformer model?"
+      },
+      {
+        "role": "assistant",
+        "content": "The Transformer is a sequence model based only on attention, without recurrence."
+      },
+      {
+        "role": "user",
+        "content": "how many attention heads does it use?"
+      },
+      {
+        "role": "assistant",
+        "content": "The base model uses 8 attention heads."
+      }
+    ],
+    "question": "what BLEU score did the big one get on English-to-German?",
+    "expect": [
+      "28.4"
+    ],
+    "expectDoc": "1706.03762"
+  },
+  {
+    "type": "switch",
+    "history": [
+      {
+        "role": "user",
+        "content": "who is Tan Malaka and how did he die?"
+      },
+      {
+        "role": "assistant",
+        "content": "Tan Malaka was an Indonesian independence fighter who was executed."
+      }
+    ],
+    "question": "where is bangka belitung?",
+    "expect": [
+      "timur Pulau Sumatra"
+    ],
+    "expectDoc": "Bangka Belitung"
+  },
+  {
+    "type": "switch",
+    "history": [
+      {
+        "role": "user",
+        "content": "who is Tan Malaka?"
+      },
+      {
+        "role": "assistant",
+        "content": "Tan Malaka was an Indonesian independence fighter and politician."
+      },
+      {
+        "role": "user",
+        "content": "when did he die?"
+      },
+      {
+        "role": "assistant",
+        "content": "He died in 1949."
+      }
+    ],
+    "question": "what BLEU score did the big Transformer get on English-to-German?",
+    "expect": [
+      "28.4"
+    ],
+    "expectDoc": "1706.03762"
+  },
+  {
+    "type": "switch",
+    "history": [
+      {
+        "role": "user",
+        "content": "what is the Transformer model?"
+      },
+      {
+        "role": "assistant",
+        "content": "The Transformer is a sequence model based only on attention, without recurrence."
+      }
+    ],
+    "question": "apa ibu kota bangka belitung?",
+    "expect": [
+      "Pangkalpinang"
+    ],
+    "expectDoc": "Bangka Belitung"
+  },
+  {
+    "type": "switch",
+    "history": [
+      {
+        "role": "user",
+        "content": "apa ibu kota bangka belitung?"
+      },
+      {
+        "role": "assistant",
+        "content": "Ibu kota Bangka Belitung adalah Pangkalpinang."
+      }
+    ],
+    "question": "kapan tan malaka dieksekusi?",
+    "expect": [
+      "21 Februari 1949"
+    ],
+    "expectDoc": "Tan Malaka"
+  },
+  {
+    "type": "switch",
+    "history": [
+      {
+        "role": "user",
+        "content": "where is bangka belitung?"
+      },
+      {
+        "role": "assistant",
+        "content": "Bangka Belitung is an Indonesian province made up of islands off Sumatra."
+      }
+    ],
+    "question": "di mana tan malaka lahir?",
+    "expect": [
+      "Suliki"
+    ],
+    "expectDoc": "Tan Malaka"
+  },
+  {
+    "type": "switch",
+    "history": [
+      {
+        "role": "user",
+        "content": "siapa tan malaka?"
+      },
+      {
+        "role": "assistant",
+        "content": "Tan Malaka adalah pejuang kemerdekaan dan tokoh politik Indonesia."
+      }
+    ],
+    "question": "how many people live in bangka belitung?",
+    "expect": [
+      "1.559.854"
+    ],
+    "expectDoc": "Bangka Belitung"
+  },
+  {
+    "type": "ambiguous",
+    "history": [
+      {
+        "role": "user",
+        "content": "siapa tan malaka?"
+      },
+      {
+        "role": "assistant",
+        "content": "Tan Malaka adalah pejuang kemerdekaan dan tokoh politik Indonesia."
+      }
+    ],
+    "question": "kapan dia lahir?",
+    "expect": [
+      "2 Juni 1897"
+    ],
+    "expectDoc": "Tan Malaka"
+  },
+  {
+    "type": "ambiguous",
+    "history": [
+      {
+        "role": "user",
+        "content": "siapa mohammad hatta?"
+      },
+      {
+        "role": "assistant",
+        "content": "Mohammad Hatta adalah proklamator dan wakil presiden pertama Indonesia."
+      }
+    ],
+    "question": "kapan dia lahir?",
+    "expect": [
+      "12 Agustus 1902"
+    ],
+    "expectDoc": "Hatta"
+  },
+  {
+    "type": "ambiguous",
+    "history": [
+      {
+        "role": "user",
+        "content": "siapa sutan sjahrir?"
+      },
+      {
+        "role": "assistant",
+        "content": "Sutan Sjahrir adalah perdana menteri pertama Indonesia."
+      }
+    ],
+    "question": "kapan dia lahir?",
+    "expect": [
+      "5 Maret 1909"
+    ],
+    "expectDoc": "Sutan Sjahrir"
+  },
+  {
+    "type": "ambiguous",
+    "history": [
+      {
+        "role": "user",
+        "content": "siapa tan malaka?"
+      },
+      {
+        "role": "assistant",
+        "content": "Tan Malaka adalah pejuang kemerdekaan dan tokoh politik Indonesia."
+      }
+    ],
+    "question": "kapan dia meninggal?",
+    "expect": [
+      "21 Februari 1949"
+    ],
+    "expectDoc": "Tan Malaka"
+  },
+  {
+    "type": "ambiguous",
+    "history": [
+      {
+        "role": "user",
+        "content": "siapa mohammad hatta?"
+      },
+      {
+        "role": "assistant",
+        "content": "Mohammad Hatta adalah proklamator dan wakil presiden pertama Indonesia."
+      }
+    ],
+    "question": "kapan dia meninggal?",
+    "expect": [
+      "14 Maret 1980"
+    ],
+    "expectDoc": "Hatta"
+  },
+  {
+    "type": "ambiguous",
+    "history": [
+      {
+        "role": "user",
+        "content": "siapa sutan sjahrir?"
+      },
+      {
+        "role": "assistant",
+        "content": "Sutan Sjahrir adalah perdana menteri pertama Indonesia."
+      }
+    ],
+    "question": "kapan dia meninggal?",
+    "expect": [
+      "9 April 1966"
+    ],
+    "expectDoc": "Sutan Sjahrir"
+  },
+  {
+    "type": "ambiguous",
+    "history": [
+      {
+        "role": "user",
+        "content": "di mana bangka belitung?"
+      },
+      {
+        "role": "assistant",
+        "content": "Bangka Belitung adalah provinsi kepulauan di Indonesia, dekat Sumatra."
+      }
+    ],
+    "question": "apa ibu kotanya?",
+    "expect": [
+      "Pangkalpinang"
+    ],
+    "expectDoc": "Bangka Belitung"
+  },
+  {
+    "type": "ambiguous",
+    "history": [
+      {
+        "role": "user",
+        "content": "di mana sumatera selatan?"
+      },
+      {
+        "role": "assistant",
+        "content": "Sumatera Selatan adalah provinsi di bagian selatan Pulau Sumatra."
+      }
+    ],
+    "question": "apa ibu kotanya?",
+    "expect": [
+      "Palembang"
+    ],
+    "expectDoc": "Sumatera Selatan"
+  }
+]
